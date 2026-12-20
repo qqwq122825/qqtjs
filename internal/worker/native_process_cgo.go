@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"qqtjs/internal/monitor"
 	"qqtjs/internal/nativepool"
+	"qqtjs/internal/profiling"
 	"syscall"
 	"time"
 )
@@ -87,4 +88,12 @@ func ServeNativeProcess(socket string, parent int) error {
 		}
 	}()
 	return nativepool.Serve(ctx, socket, nativeAdapter{}, func() { fmt.Printf("resident native engine ready pid=%d\n", os.Getpid()) })
+}
+
+func (nativeAdapter) HeadersProfiled(raw []byte) ([]byte, nativepool.Timing, error) {
+	var b []byte
+	var e error
+	var tr *profiling.Trace
+	t := monitor.TimeCompute(func() { b, tr, e = engineHeadersProfiled(raw) })
+	return b, nativepool.Timing{WallNS: int64(t.Wall), CPUNS: int64(t.CPU), Trace: tr}, e
 }

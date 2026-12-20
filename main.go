@@ -34,6 +34,7 @@ func main() {
 	socket := flag.String("engine-worker-socket", "", "internal private native engine Unix socket")
 	parent := flag.Int("engine-parent-pid", 0, "internal native engine parent PID")
 	debugDir := flag.String("debug-dir", "", "owner-only local diagnostics directory (off by default)")
+	debugCapture := flag.Bool("debug-capture-request", false, "explicitly save one filtered sensitive POST fixture (default metadata only)")
 	debugWindow := flag.Duration("debug-duration", 15*time.Minute, "diagnostic capture window (maximum30m)")
 	flag.Parse()
 	if *socket != "" {
@@ -60,14 +61,19 @@ func main() {
 		defer pool.Close()
 	}
 	app := transport.New(*c, worker.New())
-	capture, err := diagnostic.New(*debugDir, *debugWindow)
+	var capture *diagnostic.Recorder
+	if *debugCapture {
+		capture, err = diagnostic.New(*debugDir, *debugWindow)
+	} else {
+		capture, err = diagnostic.NewMetadata(*debugDir, *debugWindow)
+	}
 	if err != nil {
 		log.Fatal(err)
 	}
 	if capture != nil {
 		defer capture.Close()
 		app.Debug = capture
-		log.Printf("bounded private POST diagnostics enabled at %s; window=%s; no public debug endpoint", capture.Dir, *debugWindow)
+		log.Printf("bounded private POST/WS duration diagnostics enabled at %s; window=%s; no public debug endpoint", capture.Dir, *debugWindow)
 	}
 	if pool != nil {
 		app.Meter.EngineStatus = pool.Status

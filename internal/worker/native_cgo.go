@@ -6,6 +6,9 @@ package worker
 #cgo LDFLAGS: -L${SRCDIR}/../../bin -lanisette_ffi
 #cgo linux LDFLAGS: -lm -ldl -lpthread -lrt -lutil
 #include <stdlib.h>
+#include <stdint.h>
+char* anisette_headers_profiled(const unsigned char*, size_t, uint64_t*, size_t);
+char* anisette_session_step_profiled(void*, const unsigned char*, size_t, uint64_t*, size_t);
 
 char* anisette_client_info(void);
 char* anisette_headers(const unsigned char* body, size_t len);
@@ -25,6 +28,9 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"qqtjs/internal/monitor"
+	"qqtjs/internal/nativepool"
+	"qqtjs/internal/profiling"
 	"sync"
 	"unsafe"
 )
@@ -75,6 +81,11 @@ func engineHeaders(raw []byte) ([]byte, error) {
 	if err := engineInit(); err != nil {
 		return nil, err
 	}
+	return nativeHeaders(raw)
+}
+
+// Caller initializes the engine first; isolated invalid-input ABI tests need no binary.
+func nativeHeaders(raw []byte) ([]byte, error) {
 	var ptr *C.uchar
 	if len(raw) > 0 {
 		ptr = (*C.uchar)(unsafe.Pointer(&raw[0]))
@@ -128,4 +139,51 @@ func (s *nativeSession) Close() {
 		C.anisette_session_free(s.h)
 		s.h = nil
 	}
+}
+
+func engineHeadersProfiled(raw []byte) ([]byte, *profiling.Trace, error) {
+	if err := engineInit(); err != nil {
+		return nil, nil, err
+	}
+	return nativeHeadersProfiled(raw)
+}
+func nativeHeadersProfiled(raw []byte) ([]byte, *profiling.Trace, error) {
+	var ptr *C.uchar
+	if len(raw) > 0 {
+		ptr = (*C.uchar)(unsafe.Pointer(&raw[0]))
+	}
+	var ns [profiling.Count]C.uint64_t
+	p := C.anisette_headers_profiled(ptr, C.size_t(len(raw)), &ns[0], C.size_t(len(ns)))
+	if p == nil {
+		return nil, nil, errors.New("headers failed")
+	}
+	defer C.anisette_free(p)
+	tr := &profiling.Trace{}
+	for i, n := range ns {
+		tr.NS[i] = uint64(n)
+	}
+	return []byte(C.GoString(p)), tr, nil
+}
+func (s *nativeSession) StepProfiled(raw []byte) ([]byte, bool, nativepool.Timing) {
+	var ptr *C.uchar
+	if len(raw) > 0 {
+		ptr = (*C.uchar)(unsafe.Pointer(&raw[0]))
+	}
+	var ns [profiling.Count]C.uint64_t
+	var p *C.char
+	var closed bool
+	t := monitor.TimeCompute(func() {
+		p = C.anisette_session_step_profiled(s.h, ptr, C.size_t(len(raw)), &ns[0], C.size_t(len(ns)))
+		closed = C.anisette_session_closed(s.h) != 0
+	})
+	tr := &profiling.Trace{}
+	for i, n := range ns {
+		tr.NS[i] = uint64(n)
+	}
+	timing := nativepool.Timing{WallNS: int64(t.Wall), CPUNS: int64(t.CPU), Trace: tr}
+	if p == nil {
+		return nil, true, timing
+	}
+	defer C.anisette_free(p)
+	return []byte(C.GoString(p)), closed, timing
 }

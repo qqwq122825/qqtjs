@@ -12,6 +12,7 @@ import (
 	"net/rpc"
 	"os"
 	"path/filepath"
+	"qqtjs/internal/profiling"
 	"sync"
 	"time"
 )
@@ -28,8 +29,9 @@ const (
 )
 
 type Timing struct {
-	WallNS int64 `json:"wall_ns"`
-	CPUNS  int64 `json:"cpu_ns"`
+	Trace  *profiling.Trace `json:"trace,omitempty"`
+	WallNS int64            `json:"wall_ns"`
+	CPUNS  int64            `json:"cpu_ns"`
 }
 type Session interface {
 	Initial() []byte
@@ -42,6 +44,7 @@ type Engine interface {
 	Open() (Session, error)
 }
 type Request struct {
+	Profile bool   `json:"profile,omitempty"`
 	Op      int    `json:"op"`
 	Session uint64 `json:"session,omitempty"`
 	Data    []byte `json:"data,omitempty"`
@@ -128,7 +131,7 @@ func (c *clientCodec) ReadResponseHeader(h *rpc.Response) error {
 		c.c.Close()
 		return e
 	}
-	if len(f.Body.Data) > maxResponse || f.Body.Timing.WallNS < 0 || f.Body.Timing.CPUNS < -1 {
+	if len(f.Body.Data) > maxResponse || f.Body.Timing.WallNS < 0 || f.Body.Timing.CPUNS < -1 || !f.Body.Timing.Trace.Valid() {
 		c.c.Close()
 		return errors.New("invalid native response")
 	}
@@ -214,7 +217,13 @@ func (s *wireService) Do(q *Request, r *Response) error {
 		if q.Session != 0 {
 			return errors.New("invalid session")
 		}
-		r.Data, r.Timing, err = s.engine.Headers(q.Data)
+		if p, ok := s.engine.(interface {
+			HeadersProfiled([]byte) ([]byte, Timing, error)
+		}); q.Profile && ok {
+			r.Data, r.Timing, err = p.HeadersProfiled(q.Data)
+		} else {
+			r.Data, r.Timing, err = s.engine.Headers(q.Data)
+		}
 	case opOpen:
 		if q.Session == 0 {
 			return errors.New("missing session id")
@@ -265,7 +274,13 @@ func (s *wireService) Do(q *Request, r *Response) error {
 			return nil
 		}
 		if q.Op == opStep {
-			r.Data, r.Closed = entry.s.Step(q.Data)
+			if p, ok := entry.s.(interface {
+				StepProfiled([]byte) ([]byte, bool, Timing)
+			}); q.Profile && ok {
+				r.Data, r.Closed, r.Timing = p.StepProfiled(q.Data)
+			} else {
+				r.Data, r.Closed = entry.s.Step(q.Data)
+			}
 		} else {
 			r.Closed = true
 		}

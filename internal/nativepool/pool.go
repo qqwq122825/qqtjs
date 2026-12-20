@@ -285,7 +285,9 @@ func (p *Pool) Info() ([]byte, error) {
 	r, e := p.call(g, c, request{Op: opInfo})
 	return r.Data, e
 }
-func (p *Pool) Headers(b []byte) ([]byte, Timing, error) {
+func (p *Pool) Headers(b []byte) ([]byte, Timing, error)         { return p.headers(b, false) }
+func (p *Pool) HeadersProfiled(b []byte) ([]byte, Timing, error) { return p.headers(b, true) }
+func (p *Pool) headers(b []byte, profile bool) ([]byte, Timing, error) {
 	if len(b) > maxRequest {
 		return nil, Timing{}, errors.New("request too large")
 	}
@@ -298,7 +300,7 @@ func (p *Pool) Headers(b []byte) ([]byte, Timing, error) {
 	if e != nil {
 		return nil, Timing{}, e
 	}
-	r, e := p.call(g, c, request{Op: opHeaders, Data: b})
+	r, e := p.call(g, c, request{Op: opHeaders, Data: b, Profile: profile})
 	return r.Data, r.Timing, e
 }
 func (p *Pool) Open() (Session, error) {
@@ -334,22 +336,24 @@ type remoteSession struct {
 	terminal, closed bool
 }
 
-func (s *remoteSession) Initial() []byte { return append([]byte(nil), s.hello...) }
-func (s *remoteSession) Step(b []byte) ([]byte, bool) {
+func (s *remoteSession) Initial() []byte                              { return append([]byte(nil), s.hello...) }
+func (s *remoteSession) Step(b []byte) ([]byte, bool)                 { b, c, _ := s.step(b, false); return b, c }
+func (s *remoteSession) StepProfiled(b []byte) ([]byte, bool, Timing) { return s.step(b, true) }
+func (s *remoteSession) step(b []byte, profile bool) ([]byte, bool, Timing) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed || s.terminal {
-		return nil, true
+		return nil, true, Timing{CPUNS: -1}
 	}
 	s.g.busy.Add(1)
 	defer s.g.busy.Add(-1)
-	r, e := s.pool.call(s.g, s.conn, request{Op: opStep, Session: s.id, Data: b})
+	r, e := s.pool.call(s.g, s.conn, request{Op: opStep, Session: s.id, Data: b, Profile: profile})
 	if e != nil {
 		s.terminal = true
-		return nil, true
+		return nil, true, Timing{CPUNS: -1}
 	}
 	s.terminal = r.Closed
-	return r.Data, r.Closed
+	return r.Data, r.Closed, r.Timing
 }
 func (s *remoteSession) Close() {
 	s.mu.Lock()

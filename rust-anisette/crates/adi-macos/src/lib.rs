@@ -2,6 +2,7 @@
 mod adi;
 mod filesystem;
 mod macho;
+pub mod profile;
 pub mod provisioning;
 mod runtime;
 mod state;

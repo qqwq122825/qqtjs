@@ -22,6 +22,7 @@ import (
 	"github.com/gorilla/websocket"
 	"qqtjs/internal/diagnostic"
 	"qqtjs/internal/monitor"
+	"qqtjs/internal/profiling"
 )
 
 type Config struct {
@@ -253,6 +254,7 @@ func (s *Server) httpCall(w http.ResponseWriter, r *http.Request) {
 	var queued, readTime, backendTime time.Duration
 	var body, replyBody []byte
 	var timing monitor.ComputeTime
+	profiled := r.Method == http.MethodPost && s.Debug.RequestTrace()
 	defer func() {
 		total := time.Since(start)
 		s.Meter.Record(status, r.Method, total)
@@ -262,7 +264,7 @@ func (s *Server) httpCall(w http.ResponseWriter, r *http.Request) {
 			if timing.Wall > 0 && timing.CPU >= 0 {
 				cpu = ms(timing.CPU)
 			}
-			s.Debug.Record(diagnostic.Row{At: start.UnixMilli(), Status: status, Bytes: len(body), Queue: ms(queued), Read: ms(readTime), Backend: ms(backendTime), Wall: ms(timing.Wall), ChildWall: ms(timing.ChildWall), Dispatch: ms(max(0, timing.Wall-timing.ChildWall)), CPU: cpu, Total: ms(total), Slots: s.Meter.Slots.Used(), Sessions: s.Meter.Sessions.Used()}, body, replyBody)
+			s.Debug.Record(diagnostic.Row{Protocol: "POST", Profiled: profiled, NativeStages: timing.Trace.Milliseconds(), At: start.UnixMilli(), Status: status, Bytes: len(body), Queue: ms(queued), Read: ms(readTime), Backend: ms(backendTime), Wall: ms(timing.Wall), ChildWall: ms(timing.ChildWall), Dispatch: ms(max(0, timing.Wall-timing.ChildWall)), CPU: cpu, Total: ms(total), Slots: s.Meter.Slots.Used(), Sessions: s.Meter.Sessions.Used()}, body, replyBody)
 		}
 	}()
 	respond := func(a Reply) { status = a.Status; replyBody = a.Body; timing = a.Compute; send(w, a) }
@@ -314,6 +316,9 @@ func (s *Server) httpCall(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx, cancel := context.WithDeadline(r.Context(), deadline)
+	if profiled {
+		ctx = profiling.WithTrace(ctx)
+	}
 	defer cancel()
 	var a Reply
 	backendStart := time.Now()
@@ -450,6 +455,8 @@ func (d *Dialogue) Serve(s *Server, c *websocket.Conn) {
 			return
 		}
 		start := time.Now()
+		profiled := s.Debug.RequestTrace()
+		var queue time.Duration
 		if typ != websocket.TextMessage {
 			CloseWS(c, 1003, "text only")
 			s.Meter.Record(400, "WS", time.Since(start))
@@ -460,29 +467,49 @@ func (d *Dialogue) Serve(s *Server, c *websocket.Conn) {
 			return
 		}
 		if !s.Meter.Slots.Take() {
+			waitStart := time.Now()
 			wait := s.Meter.Limits().QueueWait
 			if wait == 0 || !s.waitSlot(s.drain, earlier(start.Add(wait), end)) {
 				s.Meter.Local429.Add(1)
 				s.Meter.SlotRejected()
 				CloseFor(c, 429)
 				s.Meter.Record(429, "WS", time.Since(start))
+				if s.Debug != nil {
+					s.Debug.Record(diagnostic.Row{Protocol: "WS", Profiled: profiled, At: start.UnixMilli(), Status: 429, Bytes: len(raw), Queue: float64(time.Since(waitStart)) / float64(time.Millisecond), Total: float64(time.Since(start)) / float64(time.Millisecond), CPU: -1}, nil, nil)
+				}
 				return
 			}
+			queue = time.Since(waitStart)
 		}
 		timeout := s.Timeout
 		if d.StepTimeout > 0 {
 			timeout = d.StepTimeout
 		}
 		ctx, cancel := context.WithDeadline(context.Background(), earlier(time.Now().Add(timeout), end))
+		if profiled {
+			ctx = profiling.WithTrace(ctx)
+		}
+		backendStart := time.Now()
 		a := d.Next(ctx, raw)
+		backendTime := time.Since(backendStart)
+		timing := a.Compute
 		if ctx.Err() != nil && a.Status != 429 {
 			a = Fail(504, "timeout")
 		}
 		cancel()
+		writeStart := time.Now()
 		if a.Status == 200 {
 			err = write(a.Body)
 		} else {
 			CloseFor(c, a.Status)
+		}
+		if s.Debug != nil {
+			ms := func(t time.Duration) float64 { return float64(t) / float64(time.Millisecond) }
+			cpu := -1.0
+			if timing.Wall > 0 && timing.CPU >= 0 {
+				cpu = ms(timing.CPU)
+			}
+			s.Debug.Record(diagnostic.Row{Protocol: "WS", Profiled: profiled, NativeStages: timing.Trace.Milliseconds(), At: start.UnixMilli(), Status: a.Status, Bytes: len(raw), Queue: ms(queue), Backend: ms(backendTime), Wall: ms(timing.Wall), ChildWall: ms(timing.ChildWall), Dispatch: ms(max(0, timing.Wall-timing.ChildWall)), CPU: cpu, Write: ms(time.Since(writeStart)), Total: ms(time.Since(start)), Slots: s.Meter.Slots.Used(), Sessions: s.Meter.Sessions.Used()}, nil, a.Body)
 		}
 		s.Meter.Record(a.Status, "WS", time.Since(start))
 		s.Meter.Slots.Release()

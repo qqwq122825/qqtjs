@@ -17,26 +17,33 @@ const Every = 10
 const maxPayload = 256 << 10
 
 type Row struct {
-	ChildWall float64 `json:"child_wall_ms"`
-	Dispatch  float64 `json:"rpc_and_dispatch_ms"`
-	At        int64   `json:"at_ms"`
-	Status    int     `json:"status"`
-	Result    string  `json:"result"`
-	Bytes     int     `json:"input_bytes"`
-	Queue     float64 `json:"queue_ms"`
-	Read      float64 `json:"read_ms"`
-	Backend   float64 `json:"backend_ms"`
-	Wall      float64 `json:"native_wall_ms"`
-	CPU       float64 `json:"native_thread_cpu_ms"`
-	Total     float64 `json:"total_ms"`
-	Slots     int64   `json:"slots_in_use"`
-	Sessions  int64   `json:"sessions_in_use"`
+	Protocol     string             `json:"protocol,omitempty"`
+	Profiled     bool               `json:"profiled,omitempty"`
+	NativeStages map[string]float64 `json:"native_stages_ms,omitempty"`
+	Write        float64            `json:"write_ms,omitempty"`
+	ChildWall    float64            `json:"child_wall_ms"`
+	Dispatch     float64            `json:"rpc_and_dispatch_ms"`
+	At           int64              `json:"at_ms"`
+	Status       int                `json:"status"`
+	Result       string             `json:"result"`
+	Bytes        int                `json:"input_bytes"`
+	Queue        float64            `json:"queue_ms"`
+	Read         float64            `json:"read_ms"`
+	Backend      float64            `json:"backend_ms"`
+	Wall         float64            `json:"native_wall_ms"`
+	CPU          float64            `json:"native_thread_cpu_ms"`
+	Total        float64            `json:"total_ms"`
+	Slots        int64              `json:"slots_in_use"`
+	Sessions     int64              `json:"sessions_in_use"`
 }
 type event struct {
 	row     Row
 	payload []byte
 }
 type Recorder struct {
+	captureBody  bool
+	traceSeen    atomic.Int64
+	wsSeen       atomic.Int64
 	Dir          string
 	until        time.Time
 	events       chan event
@@ -55,6 +62,14 @@ type Recorder struct {
 
 // New creates owner-only run files. Empty base is off; no port is opened.
 func New(base string, window time.Duration) (*Recorder, error) {
+	return newRecorder(base, window, true)
+}
+
+// NewMetadata never saves input values. Default CLI diagnostics uses this mode.
+func NewMetadata(base string, window time.Duration) (*Recorder, error) {
+	return newRecorder(base, window, false)
+}
+func newRecorder(base string, window time.Duration, capture bool) (*Recorder, error) {
 	if base == "" {
 		return nil, nil
 	}
@@ -80,7 +95,7 @@ func New(base string, window time.Duration) (*Recorder, error) {
 	if err != nil {
 		return nil, err
 	}
-	r := &Recorder{Dir: dir, until: time.Now().Add(window), events: make(chan event, 256), stop: make(chan struct{}), done: make(chan struct{}), active: true}
+	r := &Recorder{captureBody: capture, Dir: dir, until: time.Now().Add(window), events: make(chan event, 256), stop: make(chan struct{}), done: make(chan struct{}), active: true}
 	go r.write(file)
 	return r, nil
 }
@@ -103,9 +118,14 @@ func (r *Recorder) Record(row Row, body, reply []byte) {
 	if !r.active || time.Now().After(r.until) {
 		return
 	}
-	n := r.seen.Add(1)
-	wantBody := len(body) > 0 && len(body) <= maxPayload && row.Status == 200 && r.sampled.CompareAndSwap(false, true)
-	if !wantBody && (n%Every != 1 || n > MaxRows*Every) {
+	n := int64(0)
+	if row.Protocol == "WS" {
+		n = r.wsSeen.Add(1)
+	} else {
+		n = r.seen.Add(1)
+	}
+	wantBody := r.captureBody && row.Protocol != "WS" && len(body) > 0 && len(body) <= maxPayload && row.Status == 200 && r.sampled.CompareAndSwap(false, true)
+	if !wantBody && !row.Profiled && (n%Every != 1 || n > MaxRows*Every) {
 		return
 	}
 	if len(reply) <= 32768 {
@@ -114,7 +134,7 @@ func (r *Recorder) Record(row Row, body, reply []byte) {
 		}
 		if json.Unmarshal(reply, &head) == nil {
 			switch head.Result {
-			case "Headers", "GetHeadersError":
+			case "Headers", "GetHeadersError", "GiveStartProvisioningData", "GiveEndProvisioningData", "ProvisioningSuccess", "InvalidIdentifier", "StartProvisioningError", "EndProvisioningError", "Timeout":
 				row.Result = head.Result
 			default:
 				row.Result = "other"
@@ -162,7 +182,7 @@ func (r *Recorder) savePayload(raw []byte) {
 	}
 }
 func (r *Recorder) summary(active bool) {
-	b, err := json.Marshal(map[string]any{"active": active, "expires_at": r.until.UTC().Format(time.RFC3339), "observed_posts": r.seen.Load(), "timing_rows": r.written.Load(), "dropped_rows": r.dropped.Load(), "request_saved": r.payloadSaved.Load(), "write_errors": r.writeErrors.Load(), "sample_every": Every, "max_rows": MaxRows})
+	b, err := json.Marshal(map[string]any{"active": active, "expires_at": r.until.UTC().Format(time.RFC3339), "observed_posts": r.seen.Load(), "observed_ws_steps": r.wsSeen.Load(), "native_trace_candidates": r.traceSeen.Load(), "capture_request": r.captureBody, "timing_rows": r.written.Load(), "dropped_rows": r.dropped.Load(), "request_saved": r.payloadSaved.Load(), "write_errors": r.writeErrors.Load(), "sample_every": Every, "max_rows": MaxRows})
 	if err == nil {
 		err = os.WriteFile(filepath.Join(r.Dir, "summary.next"), append(b, '\n'), 0600)
 	}
@@ -219,4 +239,19 @@ loop:
 			return
 		}
 	}
+}
+
+// RequestTrace selects at most one in ten operations and at most MaxRows traces.
+// Call only for a POST or WS data frame, not a connection. No I/O or payload read.
+func (r *Recorder) RequestTrace() bool {
+	if r == nil {
+		return false
+	}
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	if !r.active || time.Now().After(r.until) {
+		return false
+	}
+	n := r.traceSeen.Add(1)
+	return n <= MaxRows*Every && n%Every == 1
 }

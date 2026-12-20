@@ -8,7 +8,10 @@ use std::ptr;
 use std::slice;
 use std::sync::OnceLock;
 
-use adi_macos::{Binary, Runtime};
+use adi_macos::{
+    profile::{self, Span},
+    Binary, Runtime,
+};
 use anisette::protocol::{HeadersRequest, ServerMessage};
 use anisette::session::{ProvisioningContext, Session};
 use base64::engine::general_purpose::STANDARD;
@@ -47,17 +50,34 @@ impl Device {
         let runtime = match state {
             Some(s) => Runtime::restore(binary, id, s)?,
             None => {
-                let mut r = Runtime::new(binary)?;
-                r.boot()?;
+                let mut r = {
+                    let _s = Span::new(4);
+                    Runtime::new(binary)?
+                };
+                {
+                    let _s = Span::new(5);
+                    r.boot()?;
+                }
                 r
             }
         };
-        Ok(Self { runtime, id, pending: None })
+        Ok(Self {
+            runtime,
+            id,
+            pending: None,
+        })
     }
 
     fn v3_headers(mut self) -> Result<serde_json::Value, BoxError> {
-        let routing = resolve_routing(None, || Ok(self.runtime.routing(DSID)?))?;
-        let (mid, otp) = self.runtime.request_otp(DSID)?;
+        let routing = {
+            let _s = Span::new(6);
+            resolve_routing(None, || Ok(self.runtime.routing(DSID)?))?
+        };
+        let (mid, otp) = {
+            let _s = Span::new(7);
+            self.runtime.request_otp(DSID)?
+        };
+        let _s = Span::new(8);
         Ok(serde_json::to_value(ServerMessage::Headers {
             otp: &STANDARD.encode(otp),
             machine_id: &STANDARD.encode(mid),
@@ -73,16 +93,34 @@ impl ProvisioningContext for Device {
         if self.pending.is_some() {
             return Err("provisioning session already active".into());
         }
-        let (cpim, session) = self.runtime.start_provisioning(DSID, spim)?;
+        let (cpim, session) = {
+            let _s = Span::new(10);
+            self.runtime.start_provisioning(DSID, spim)?
+        };
         self.pending = Some(session);
         Ok(cpim)
     }
 
-    fn finish(&mut self, ptm: &[u8], tk: &[u8], routing: Option<u64>) -> Result<Vec<u8>, Self::Error> {
+    fn finish(
+        &mut self,
+        ptm: &[u8],
+        tk: &[u8],
+        routing: Option<u64>,
+    ) -> Result<Vec<u8>, Self::Error> {
         let session = self.pending.take().ok_or("no pending session")?;
-        self.runtime.finish_provisioning(session, ptm, tk)?;
-        let routing = resolve_routing(routing, || Ok(self.runtime.routing(DSID)?))?;
-        self.runtime.set_routing(DSID, routing)?;
+        {
+            let _s = Span::new(11);
+            self.runtime.finish_provisioning(session, ptm, tk)?;
+        }
+        let routing = {
+            let _s = Span::new(12);
+            resolve_routing(routing, || Ok(self.runtime.routing(DSID)?))?
+        };
+        {
+            let _s = Span::new(13);
+            self.runtime.set_routing(DSID, routing)?;
+        }
+        let _s = Span::new(14);
         Ok(self.runtime.export_state(self.id)?)
     }
 
@@ -100,7 +138,9 @@ impl Drop for Device {
 }
 
 fn cstr(s: String) -> *mut c_char {
-    CString::new(s).map(CString::into_raw).unwrap_or(ptr::null_mut())
+    CString::new(s)
+        .map(CString::into_raw)
+        .unwrap_or(ptr::null_mut())
 }
 
 fn error_json(message: &str) -> String {
@@ -153,17 +193,26 @@ pub extern "C" fn anisette_headers(body: *const u8, len: usize) -> *mut c_char {
         } else {
             unsafe { slice::from_raw_parts(body, len) }
         };
-        let req: HeadersRequest = match serde_json::from_slice(bytes) {
-            Ok(r) => r,
-            Err(_) => return error_json("invalid request"),
+        let req: HeadersRequest = {
+            let _s = Span::new(0);
+            match serde_json::from_slice(bytes) {
+                Ok(r) => r,
+                Err(_) => return error_json("invalid request"),
+            }
         };
-        let (id, state) = match req.decode() {
-            Ok(v) => v,
-            Err(_) => return error_json("invalid identifier or state"),
+        let (id, state) = {
+            let _s = Span::new(1);
+            match req.decode() {
+                Ok(v) => v,
+                Err(_) => return error_json("invalid identifier or state"),
+            }
         };
         match Device::open(id.bytes(), Some(&state)) {
             Ok(d) => match d.v3_headers() {
-                Ok(v) => v.to_string(),
+                Ok(v) => {
+                    let _s = Span::new(9);
+                    v.to_string()
+                }
                 Err(_) => error_json("state restoration or OTP generation failed"),
             },
             Err(_) => error_json("state restoration or OTP generation failed"),
@@ -188,9 +237,17 @@ impl<B: ProvisioningContext> ProvisioningContext for Deferred<B> {
         device.start(input)
     }
 
-    fn finish(&mut self, ptm: &[u8], tk: &[u8], routing: Option<u64>) -> Result<Vec<u8>, Self::Error> {
+    fn finish(
+        &mut self,
+        ptm: &[u8],
+        tk: &[u8],
+        routing: Option<u64>,
+    ) -> Result<Vec<u8>, Self::Error> {
         // Session only transitions to End after start succeeds.
-        self.active.as_mut().expect("finish before start").finish(ptm, tk, routing)
+        self.active
+            .as_mut()
+            .expect("finish before start")
+            .finish(ptm, tk, routing)
     }
 
     fn cancel(&mut self) {
@@ -229,7 +286,11 @@ pub extern "C" fn anisette_session_initial(_h: *mut c_void) -> *mut c_char {
 }
 
 #[no_mangle]
-pub extern "C" fn anisette_session_step(h: *mut c_void, body: *const u8, len: usize) -> *mut c_char {
+pub extern "C" fn anisette_session_step(
+    h: *mut c_void,
+    body: *const u8,
+    len: usize,
+) -> *mut c_char {
     if h.is_null() {
         return ptr::null_mut();
     }
@@ -249,7 +310,10 @@ pub extern "C" fn anisette_session_step(h: *mut c_void, body: *const u8, len: us
         })
     }));
     match out {
-        Ok(Some(v)) => cstr(v.to_string()),
+        Ok(Some(v)) => {
+            let _s = Span::new(9);
+            cstr(v.to_string())
+        }
         _ => ptr::null_mut(),
     }
 }
@@ -289,22 +353,32 @@ mod lazy_tests {
     }
     impl ProvisioningContext for Fake {
         type Error = ();
-        fn start(&mut self, _: &[u8]) -> Result<Vec<u8>, ()> { Ok(vec![1]) }
+        fn start(&mut self, _: &[u8]) -> Result<Vec<u8>, ()> {
+            Ok(vec![1])
+        }
         fn finish(&mut self, _: &[u8], _: &[u8], _: Option<u64>) -> Result<Vec<u8>, ()> {
             Ok(vec![1])
         }
-        fn cancel(&mut self) { CANCELS.fetch_add(1, SeqCst); }
+        fn cancel(&mut self) {
+            CANCELS.fetch_add(1, SeqCst);
+        }
     }
 
     fn begin() -> Session<Deferred<Fake>> {
         let mut s = Session::new();
-        let r = s.receive::<_, ()>(br#"{"identifier":"ABEiM0RVZneImaq7zN3u/w=="}"#, |id| {
-            Ok(Deferred { id: id.bytes(), active: None, open: |_| {
-                OPENS.fetch_add(1, SeqCst);
-                LIVE.fetch_add(1, SeqCst);
-                Ok(Fake)
-            }})
-        }).unwrap();
+        let r = s
+            .receive::<_, ()>(br#"{"identifier":"ABEiM0RVZneImaq7zN3u/w=="}"#, |id| {
+                Ok(Deferred {
+                    id: id.bytes(),
+                    active: None,
+                    open: |_| {
+                        OPENS.fetch_add(1, SeqCst);
+                        LIVE.fetch_add(1, SeqCst);
+                        Ok(Fake)
+                    },
+                })
+            })
+            .unwrap();
         assert_eq!(r["result"], "GiveStartProvisioningData");
         s
     }
@@ -312,20 +386,105 @@ mod lazy_tests {
     #[test]
     fn identifier_is_lightweight_and_backend_follows_pending_lifetime() {
         let mut sessions: Vec<_> = (0..1024).map(|_| begin()).collect();
-        sessions[0].receive::<_, ()>(b"{}", |_| unreachable!()).unwrap();
+        sessions[0]
+            .receive::<_, ()>(b"{}", |_| unreachable!())
+            .unwrap();
         assert!(sessions[0].is_closed());
         assert_eq!(OPENS.load(SeqCst), 0);
         println!("identifier=1024 invalid_start=1 opens=0");
         for s in &mut sessions[1..=2] {
-            s.receive::<_, ()>(br#"{"spim":"cw=="}"#, |_| unreachable!()).unwrap();
+            s.receive::<_, ()>(br#"{"spim":"cw=="}"#, |_| unreachable!())
+                .unwrap();
         }
         assert_eq!(LIVE.load(SeqCst), 2);
-        sessions[1].receive::<_, ()>(br#"{"ptm":"cA==","tk":"dA=="}"#, |_| unreachable!()).unwrap();
+        sessions[1]
+            .receive::<_, ()>(br#"{"ptm":"cA==","tk":"dA=="}"#, |_| unreachable!())
+            .unwrap();
         assert_eq!(LIVE.load(SeqCst), 1);
         sessions[2].timeout().unwrap();
         assert_eq!(LIVE.load(SeqCst), 0);
         assert_eq!(CANCELS.load(SeqCst), 1);
         assert_eq!(OPENS.load(SeqCst), 2);
         println!("start=2 after_finish=1 after_timeout=0 cancellations=1");
+    }
+}
+
+// ABI v1 numeric order is profile::COUNT=16. Caller owns out[16]. Existing ABI
+// and response JSON are unchanged; rebuild archive with Go profiling callers.
+/// Generates the same response plus private numeric timing metadata.
+///
+/// # Safety
+/// Non-null body must reference len readable bytes. When count is COUNT, out
+/// must reference COUNT writable u64s, disjoint from body and other live borrows.
+#[no_mangle]
+pub unsafe extern "C" fn anisette_headers_profiled(
+    body: *const u8,
+    len: usize,
+    out: *mut u64,
+    count: usize,
+) -> *mut c_char {
+    if out.is_null() || count != profile::COUNT {
+        return anisette_headers(body, len);
+    }
+    let (reply, values) = profile::capture(|| anisette_headers(body, len));
+    // SAFETY: caller guarantees a disjoint writable COUNT-element output region.
+    unsafe {
+        ptr::copy_nonoverlapping(values.as_ptr(), out, profile::COUNT);
+    }
+    reply
+}
+/// Advances an existing session without changing the public response.
+///
+/// # Safety
+/// h must be null or a live exclusively owned session. Body and output pointers
+/// must satisfy the same bounds and disjointness as anisette_headers_profiled.
+#[no_mangle]
+pub unsafe extern "C" fn anisette_session_step_profiled(
+    h: *mut c_void,
+    body: *const u8,
+    len: usize,
+    out: *mut u64,
+    count: usize,
+) -> *mut c_char {
+    if out.is_null() || count != profile::COUNT {
+        return anisette_session_step(h, body, len);
+    }
+    let (reply, values) = profile::capture(|| anisette_session_step(h, body, len));
+    // SAFETY: caller guarantees a disjoint writable COUNT-element output region.
+    unsafe {
+        ptr::copy_nonoverlapping(values.as_ptr(), out, profile::COUNT);
+    }
+    reply
+}
+#[cfg(test)]
+mod profiling_tests {
+    use super::*;
+    #[test]
+    fn invalid_input_profile_keeps_protocol_and_never_contains_payload() {
+        let raw = b"{not-json:PRIVATE-INPUT}";
+        let mut ns = [0; profile::COUNT];
+        // SAFETY: arrays and input live throughout; all output regions are disjoint.
+        unsafe {
+            let normal = anisette_headers(raw.as_ptr(), raw.len());
+            let traced =
+                anisette_headers_profiled(raw.as_ptr(), raw.len(), ns.as_mut_ptr(), ns.len());
+            assert_eq!(CStr::from_ptr(normal), CStr::from_ptr(traced));
+            assert!(ns[0] > 0 && ns[15] >= ns[0]);
+            assert!(ns[2..15].iter().all(|n| *n == 0));
+            anisette_free(normal);
+            anisette_free(traced);
+            let mut guard = [123u64; profile::COUNT];
+            let p = anisette_headers_profiled(raw.as_ptr(), raw.len(), guard.as_mut_ptr(), 1);
+            assert_eq!(guard, [123; profile::COUNT]);
+            anisette_free(p);
+            assert!(anisette_session_step_profiled(
+                ptr::null_mut(),
+                raw.as_ptr(),
+                raw.len(),
+                guard.as_mut_ptr(),
+                guard.len()
+            )
+            .is_null());
+        }
     }
 }

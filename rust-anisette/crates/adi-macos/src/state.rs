@@ -32,12 +32,24 @@ impl Runtime {
     /// # Errors
     /// Returns an error for invalid state size, identity, version, binary hash, or files, or if backend initialization fails.
     pub fn restore(binary: &Binary, identifier: [u8; 16], bytes: &[u8]) -> Result<Self, Error> {
-        let state = StateSnapshot::decode(bytes, PROVIDER, BINARY_SHA256, identifier)?;
-        let fs = filesystem(state.files)?;
-        let mut runtime = Self::new(binary)?;
+        let state = {
+            let _s = crate::profile::Span::new(2);
+            StateSnapshot::decode(bytes, PROVIDER, BINARY_SHA256, identifier)?
+        };
+        let fs = {
+            let _s = crate::profile::Span::new(3);
+            filesystem(state.files)?
+        };
+        let mut runtime = {
+            let _s = crate::profile::Span::new(4);
+            Self::new(binary)?
+        };
         runtime.cpu.get_data_mut().os.host_uuid = state.host_uuid;
         runtime.cpu.get_data_mut().os.fs = fs;
-        runtime.boot()?;
+        {
+            let _s = crate::profile::Span::new(5);
+            runtime.boot()?;
+        }
         Ok(runtime)
     }
 }
