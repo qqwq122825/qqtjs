@@ -275,10 +275,10 @@ body:has(#settingsDialog[open]){overflow:hidden}
 <button type="button" id="autoLimits" aria-describedby="machineInfo"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><rect x="5" y="5" width="14" height="14" rx="3"/><path d="M9 2v3m6-3v3m-6 14v3m6-3v3M2 9h3m-3 6h3m14-6h3m-3 6h3M9 12l2 2 4-4"/></svg><span id="autoCaption">一键识别并应用</span></button>
 </div>
 <div class="limitInputs">
-<label>计算槽位 · 1–128<input id="limitSlots" name="slots" type="number" min="1" max="128" step="1" required><small id="slotNow"></small></label>
-<label>最长等待 · 0–60 秒<input id="limitWait" name="queue-wait" type="number" min="0" max="60" step="any" required><small id="waitNow"></small></label>
-<label><span>WS 会话数 · 1–<span id="sessionRange">1024</span>（可选）</span><input id="limitSessions" name="sessions" type="number" min="1" max="1024" step="1" placeholder="留空沿用启动值"><small id="sessionNow"></small></label>
-<label><span>WS 驻留 VM 上限 · 0–<span id="vmRange">1024</span></span><input id="limitVMs" name="ws-vms" type="number" min="0" max="1024" step="1" placeholder="留空沿用启动值"><small id="vmNow"></small></label>
+<label>计算槽位 · 手动填写<input id="limitSlots" name="slots" type="number" min="1" step="1" required><small id="slotNow"></small></label>
+<label>最长等待 · 秒<input id="limitWait" name="queue-wait" type="number" min="0" step="any" required><small id="waitNow"></small></label>
+<label><span>WS 会话数 · 手动填写（可选）</span><input id="limitSessions" name="sessions" type="number" min="1" step="1" placeholder="留空沿用启动值"><small id="sessionNow"></small></label>
+<label><span>WS 驻留 VM 上限 · 手动填写</span><input id="limitVMs" name="ws-vms" type="number" min="0" step="1" placeholder="留空沿用启动值"><small id="vmNow"></small></label>
 </div>
 <p id="vmBudget"></p>
 <p>WS 会话满时，新连接立即返回 429，不排队。最长等待只用于计算槽；已连接的 WS 等待超时会以 1013 关闭。</p>
@@ -518,15 +518,13 @@ function limitMessage(message,failed=false){
 function renderLimits(data){
  const source={server:'自动识别',auto:'自动=核数',flag:'手动 · 启动参数',panel:'手动 · 面板',default:'默认'};
  const {slots,queue_wait_seconds:wait,sessions,ws_vms:vms,sources,vm_budget:b}=data;
- const h=data.hardware, cap=b.total_mib?8192:1024;
- $('limitSessions').max=h?h.session_max:cap;$('limitVMs').max=cap;
- set('sessionRange',$('limitSessions').max);set('vmRange',cap);
+ const h=data.hardware;
  const gib=m=>Number((m/1024).toFixed(1))+' GiB';
  set('machineTitle',h?[({darwin:'macOS',linux:'Linux'})[h.os]||h.os,h.virtualization,h.cores+' / '+h.logical_cpus+' 核可用',gib(h.memory_mib),h.cgroup_limited?'已计入容器配额':''].filter(Boolean).join(' · '):'按服务器资源自动配置');
  set('machineInfo',h?'检测时可用 '+gib(h.available_mib)+' · 进程 RSS '+h.rss_mib+' MiB · 驻留 VM '+h.live_vms+' · 在途 POST '+h.active_posts+'。点击即重新配置。':'读取可用 CPU、内存和 VM 占用，计算预算并立即保存以下四项设置。');
  set('vmNow','当前 '+vms+'（'+source[sources.ws_vms]+'）');
  const basis=h?(h.samples.ws_samples+h.samples.post_samples?'参考 RSS 增量（WS / POST 样本 '+h.samples.ws_samples+' / '+h.samples.post_samples+'）。':h.estimated_costs?'暂无独立负载样本，单台内存为估算值。':'单台内存取自启动参数。'):'';
- set('vmBudget',b.total_mib?'VM 预算 '+b.total_mib+' MiB · POST 预留 '+(b.post_mib*slots)+' MiB · 单台 WS / POST 按 '+b.ws_mib+' / '+b.post_mib+' MiB 计。最多驻留 '+data.ws_vm_budget_limit+' 台。'+basis:'尚未配置 VM 预算，驻留上限仅允许 0 或 1。可一键识别服务器资源并分配预算。');
+ set('vmBudget',sources.slots==='panel'?'手动容量：不按 CPU、内存、连接或 VM 预算校验；保存值原样生效并在重启后保留。资源不足可能导致 OOM 或服务不可用。':b.total_mib?'自动识别预算 '+b.total_mib+' MiB。手动保存可覆盖建议值。'+basis:'手动填写容量；一键识别仅在点击时应用建议值。');
  set('limitsSummary',slots+' 槽（'+source[sources.slots]+'） · 等待 '+wait+' 秒 · WS '+sessions);
  set('slotNow','当前 '+slots+'（'+source[sources.slots]+'）');
  set('waitNow','当前 '+wait+' 秒（'+source[sources.queue_wait_seconds]+'）');

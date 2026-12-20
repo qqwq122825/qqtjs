@@ -2,6 +2,7 @@ package panel
 
 import (
 	"context"
+	"encoding/json"
 	"flag"
 	"net/http"
 	"net/http/httptest"
@@ -101,16 +102,14 @@ func TestCapacitySettings(t *testing.T) {
 	check(call("/metrics", "", true, 200), "service_limit 1\n", "service_queue_wait_seconds 0\n", "service_ws_limit 1\n")
 	for _, bad := range []string{
 		"null", "{}", valid + "{}", strings.Replace(valid, "1", "-1", 1), strings.Replace(valid, "1", "0", 1),
-		strings.Replace(valid, "1", "1.5", 1), strings.Replace(valid, "1", "129", 1),
-		strings.Replace(valid, ":0", ":-1", 1), strings.Replace(valid, ":0", ":61", 1), strings.Replace(valid, ":0", ":null", 1),
+		strings.Replace(valid, "1", "1.5", 1),
+		strings.Replace(valid, ":0", ":-1", 1), strings.Replace(valid, ":0", ":null", 1),
 		`{"slots":2,"sessions":1}`, `{"slots":1,"queue_wait_seconds":3,"sessions":0}`,
-		`{"slots":1,"queue_wait_seconds":3,"sessions":1025}`,
-		`{"slots":128,"queue_wait_seconds":60,"sessions":1024}`, // exceeds half-memory reservation
 		`{"slots":1,"queue_wait_seconds":3,"sessions":1,"unknown":2}`,
 	} {
 		call("save-limits", bad, true, 400)
 	}
-	if b, e := os.ReadFile(path); e != nil || strings.TrimSpace(string(b)) != valid {
+	if b, e := os.ReadFile(path); e != nil || manualBody(b) != valid {
 		t.Fatal("invalid write", string(b), e)
 	}
 	check(call("/api/limits", "", true, 200), `"slots":1,`, `"slots":"panel"`)
@@ -153,15 +152,12 @@ func TestVMPanel(t *testing.T) {
 		t.Fatal(result)
 	}
 	file := filepath.Join(dir, "limits.json")
-	for _, bad := range []string{"-1", "1025", "null", "0.1", "45", "`bad`"} {
+	for _, bad := range []string{"-1", "null", "0.1", "`bad`"} {
 		call("save-limits", strings.Replace(body, ":32", ":"+bad, 1), true, 400)
 	}
-	msg := call("save-limits", strings.Replace(body, ":4,", ":17,", 1), true, 400)
-	if !strings.Contains(msg, "POST") {
-		t.Fatal(msg)
-	}
+
 	saved, err := os.ReadFile(file)
-	if err != nil || strings.TrimSpace(string(saved)) != body {
+	if err != nil || manualBody(saved) != body {
 		t.Fatal(string(saved), err)
 	}
 	info, err := os.Stat(file)
@@ -193,6 +189,16 @@ func TestVMPanel(t *testing.T) {
 		t.Fatal("reset")
 	}
 	_, legacy := testPanel(t)
-	legacy("save-limits", body, true, 400)
-	t.Log("401, saved 0600, persisted after restart, cap=44, slots=17 rejected, live shrink to 0, reset, uncalibrated rejection OK")
+	legacy("save-limits", body, true, 200)
+	t.Log("401, saved 0600, persisted after restart, cap=44 informational, manual overrides accepted, live shrink to 0, reset, uncalibrated manual override OK")
+}
+
+func manualBody(b []byte) string {
+	var v limitValues
+	if json.Unmarshal(b, &v) != nil {
+		return "invalid JSON"
+	}
+	v.Auto = nil
+	data, _ := json.Marshal(v)
+	return string(data)
 }

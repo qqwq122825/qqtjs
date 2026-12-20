@@ -90,7 +90,7 @@ func (c *capacity) load() error {
 	}
 	var hw *hardwareReport
 	reduced := false
-	if v.Auto != nil {
+	if v.Auto != nil && !v.Auto.Tuned {
 		if !v.Auto.Tuned && (v.WSVMs == nil || v.Sessions == 0) {
 			return errors.New("incomplete automatic configuration")
 		}
@@ -158,28 +158,30 @@ func parseLimits(b []byte, disk bool) (limitValues, error) {
 	if len(b) > maxLimitsBytes || d.Decode(&in) != nil || d.Decode(new(any)) != io.EOF {
 		return zero, errors.New("设置格式错误，槽位和会话数必须是整数，等待时间以秒为单位")
 	}
-	if in.Slots < 1 || in.Slots > 128 {
-		return zero, errors.New("计算槽位必须是 1–128 的整数")
+	if in.Slots < 1 {
+		return zero, errors.New("计算槽位必须是正整数")
 	}
-	if in.Wait == nil || *in.Wait < 0 || *in.Wait > 60 {
-		return zero, errors.New("最长等待必须在 0–60 秒之间")
+	if in.Wait == nil || math.IsNaN(*in.Wait) || math.IsInf(*in.Wait, 0) || *in.Wait < 0 || *in.Wait >= float64(math.MaxInt64)/float64(time.Second) {
+		return zero, errors.New("最长等待必须为可表示的非负秒数")
 	}
 	if !disk && in.Auto != nil {
 		return zero, errors.New("自动预算只能由服务端生成")
 	}
 	v := limitValues{Slots: in.Slots, Wait: *in.Wait, Auto: in.Auto}
-	if in.Sessions != nil && (json.Unmarshal(in.Sessions, &v.Sessions) != nil || v.Sessions < 1 || v.Sessions > monitor.MaxWS) {
-		return zero, errors.New("WS 会话数必须是 1–8192 的整数")
+	if in.Sessions != nil && (json.Unmarshal(in.Sessions, &v.Sessions) != nil || v.Sessions < 1) {
+		return zero, errors.New("WS 会话数必须是正整数")
 	}
-	if in.WSVMs != nil && (json.Unmarshal(in.WSVMs, &v.WSVMs) != nil || v.WSVMs == nil || *v.WSVMs < 0 || *v.WSVMs > monitor.MaxWS) {
-		return zero, errors.New("WS 驻留 VM 上限必须是 0–8192 的整数")
+	if in.WSVMs != nil && (json.Unmarshal(in.WSVMs, &v.WSVMs) != nil || v.WSVMs == nil || *v.WSVMs < 0) {
+		return zero, errors.New("WS 驻留 VM 上限必须是非负整数")
 	}
 	return v, nil
 }
 
 func (c *capacity) apply(v limitValues, hw *hardwareReport) {
 	c.hardware = hw
-	c.app.Meter.SetLimits(v.resolve(c.app.Config).Limits())
+	l := v.resolve(c.app.Config).Limits()
+	l.ManualCapacity = v.Auto == nil || v.Auto.Tuned
+	c.app.Meter.SetLimits(l)
 	c.sources = limitSources{"panel", "panel", "panel", "panel"}
 	if v.WSVMs == nil {
 		c.sources.WSVMs = c.base.WSVMs
@@ -251,7 +253,7 @@ func (c *capacity) handle(w http.ResponseWriter, r *http.Request) {
 				http.Error(w, err.Error(), 422)
 				return
 			}
-		} else if !reset && hw != nil {
+		} else if !reset {
 			next.Auto = &autoSettings{Budget: c.app.Meter.Limits().VM, Tuned: true}
 		}
 		if !reset {

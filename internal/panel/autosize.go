@@ -88,6 +88,10 @@ func (c *capacity) detect(saved *autoSettings) (limitValues, *hardwareReport, er
 }
 
 func (c *capacity) validate(v limitValues, hw *hardwareReport) error {
+	// Manual values are operator-owned, not resource-derived recommendations.
+	if v.Auto == nil || v.Auto.Tuned {
+		return nil
+	}
 	cfg := v.resolve(c.app.Config)
 	if hw != nil {
 		if cfg.Slots > hw.Cores {

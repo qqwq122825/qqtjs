@@ -93,7 +93,7 @@ func TestAutoActionAndRestore(t *testing.T) {
 	probeErr = nil
 	h.Available = 20
 	call("auto-limits", "{}", 422)
-	call("save-limits", `{"slots":33,"queue_wait_seconds":0,"ws_vms":0}`, 400)
+	call("save-limits", `{"slots":-1,"queue_wait_seconds":0,"ws_vms":0}`, 400)
 	got, _ := os.ReadFile(p)
 	if !bytes.Equal(got, data) || before != c.app.Meter.Limits() || c.app.Meter.VMStats().Live != 1 {
 		t.Fatal("failed probes altered state")

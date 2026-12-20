@@ -69,7 +69,7 @@ func (m *Meter) BeginPost() bool {
 	m.vm.Lock()
 	defer m.vm.Unlock()
 	l := m.Limits()
-	if l.VM.Total > 0 && (m.vm.Posts >= l.Slots || m.vm.Live > l.VM.Ceiling(m.vm.Posts+1)) {
+	if !l.ManualCapacity && l.VM.Total > 0 && (m.vm.Posts >= l.Slots || m.vm.Live > l.VM.Ceiling(m.vm.Posts+1)) {
 		m.vm.BudgetRejects++
 		return false
 	}
@@ -92,9 +92,9 @@ func (m *Meter) BeginWS() bool {
 	switch {
 	case m.vm.Live >= l.WSVMs:
 		m.vm.ResidentRejects++
-	case m.vm.Live >= l.VM.Ceiling(max(l.Slots, m.vm.Posts)):
+	case !l.ManualCapacity && m.vm.Live >= l.VM.Ceiling(max(l.Slots, m.vm.Posts)):
 		m.vm.BudgetRejects++
-	case m.vm.Starting >= max(1, l.Slots-1):
+	case !l.ManualCapacity && m.vm.Starting >= max(1, l.Slots-1):
 		// Keep one slot out of concurrent cold starts when possible.
 		m.vm.StartRejects++
 	default:

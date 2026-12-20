@@ -44,6 +44,7 @@ var upperUS = [...]int64{25, 50, 75, 100, 150, 200, 250, 300, 400, 500, 750, 100
 
 // Limits is published as one immutable value, including the queue budget.
 type Limits struct {
+	ManualCapacity  bool // panel values bypass automatic resource-budget admission
 	Slots, Sessions int
 	WSVMs           int
 	VM              VMBudget
