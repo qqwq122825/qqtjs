@@ -13,7 +13,6 @@ import (
 
 	"github.com/gorilla/websocket"
 
-	"qqtjs/internal/monitor"
 	"qqtjs/internal/transport"
 )
 
@@ -37,7 +36,7 @@ func engineUnavailable() transport.Reply {
 func (w Worker) HTTP(ctx context.Context, method string, raw []byte) transport.Reply {
 	switch method {
 	case http.MethodGet:
-		b, err := engineClientInfo()
+		b, err := engineInfo()
 		if err != nil {
 			return engineUnavailable()
 		}
@@ -49,9 +48,7 @@ func (w Worker) HTTP(ctx context.Context, method string, raw []byte) transport.R
 		if err := ctx.Err(); err != nil {
 			return transport.Fail(http.StatusGatewayTimeout, "timeout")
 		}
-		var b []byte
-		var err error
-		timing := monitor.TimeCompute(func() { b, err = engineHeaders(raw) })
+		b, timing, err := engineHeadersMeasured(raw)
 		if err != nil {
 			return engineUnavailable()
 		}
@@ -67,7 +64,7 @@ func (w Worker) Open(ctx context.Context) (transport.Session, int) {
 	if err := ctx.Err(); err != nil {
 		return nil, http.StatusGatewayTimeout
 	}
-	eng, err := engineOpen()
+	eng, err := engineSessionOpen()
 	if err != nil {
 		return nil, http.StatusServiceUnavailable
 	}

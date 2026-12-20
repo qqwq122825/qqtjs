@@ -87,10 +87,25 @@ func (m *Meter) DetectCapacity() (Capacity, error) {
 		}
 	}
 	rss, _ := resources()
+	rss = m.costRSS(rss)
 	if rss <= 0 || c.Cores <= 0 || c.Memory <= 0 {
 		return c, errors.New("missing resource counters")
 	}
 	c.RSS = int((rss + (1 << 20) - 1) >> 20)
 	c.Sample, c.Live, c.Posts = m.sampleCosts(rss)
 	return c, nil
+}
+
+func (m *Meter) costRSS(rss int64) int64 {
+	if rss < 0 {
+		return -1
+	}
+	if m.EngineRSS != nil {
+		extra := m.EngineRSS()
+		if extra < 0 {
+			return -1
+		}
+		return rss + extra
+	}
+	return rss
 }

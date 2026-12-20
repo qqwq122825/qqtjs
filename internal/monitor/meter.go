@@ -73,6 +73,9 @@ func (m *Meter) Limits() Limits {
 }
 
 type Meter struct {
+	EngineRSS    func() int64      // child RSS, sampled off hot path
+	EngineStatus func() (int, int) // assigned before Start; native child counts only
+
 	posts                                                                    recentPosts
 	vm                                                                       vmState
 	limits                                                                   atomic.Pointer[Limits]
@@ -202,6 +205,10 @@ type Node struct {
 	CPUSeconds       float64 `json:"cpu_seconds"`
 }
 type Snapshot struct {
+	NativeRSS       int64 `json:"native_rss_bytes,omitempty"`
+	EngineProcesses int   `json:"engine_processes,omitempty"`
+	EngineReady     int   `json:"engine_ready,omitempty"`
+
 	PostTiming  *PostTiming `json:"post_timing,omitempty"`
 	MemoryTotal uint64      `json:"host_memory_total_bytes"`
 	MemoryUsed  uint64      `json:"host_memory_used_bytes"`
@@ -227,10 +234,16 @@ func (m *Meter) fillLimits(n *Node) {
 // Return current limits even between samples. Never mutate the shared snapshot.
 func (m *Meter) Snapshot() *Snapshot {
 	var s Snapshot
+	if m.EngineRSS != nil {
+		s.NativeRSS = -1
+	}
 	if cached := m.cache.Load(); cached != nil {
 		s = *cached
 	}
 	m.fillLimits(&s.Node)
+	if m.EngineStatus != nil {
+		s.EngineProcesses, s.EngineReady = m.EngineStatus()
+	}
 	s.PostTiming = m.posts.snapshot()
 	return &s
 }
@@ -242,6 +255,8 @@ func (m *Meter) Stats(w http.ResponseWriter, r *http.Request) {
 func (m *Meter) Metrics(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
 	s := m.Snapshot()
+	fmt.Fprintf(w, "service_native_engine_processes %d\nservice_native_engine_ready %d\n", s.EngineProcesses, s.EngineReady)
+	fmt.Fprintf(w, "service_native_engine_rss_bytes %d\n", s.NativeRSS)
 	t := s.Totals
 	s.VMStats.writeMetrics(w)
 	s.PostTiming.writeMetrics(w)
@@ -336,6 +351,9 @@ func (m *Meter) Start(ctx context.Context, fetch func(context.Context) *Node) {
 	last := time.Now()
 	prev := &Snapshot{Node: Node{Cores: runtime.GOMAXPROCS(0), Local429: m.Local429.Load(), Peer429: m.Peer429.Load(), CPUSeconds: processTime(), FD: -1, Sample: Sample{At: last.Unix(), RSS: -1}}}
 	m.fillLimits(&prev.Node)
+	if m.EngineRSS != nil {
+		prev.NativeRSS = -1
+	}
 	prev.Single = m.Single
 	prev.HostCPU = -1
 	prev.MemoryPct = -1
@@ -379,7 +397,16 @@ func (m *Meter) Start(ctx context.Context, fetch func(context.Context) *Node) {
 			s.WSQPS = float64(t.WS-prev.Totals.WS) / dur
 			s.RSS, s.FD = resources()
 			if m.Single {
-				m.sampleCosts(s.RSS)
+				costRSS := s.RSS
+				if m.EngineRSS != nil {
+					s.NativeRSS = m.EngineRSS()
+					if s.NativeRSS < 0 || costRSS < 0 {
+						costRSS = -1
+					} else {
+						costRSS += s.NativeRSS
+					}
+				}
+				m.sampleCosts(costRSS)
 			}
 			if fetch != nil {
 				s.Worker = fetch(ctx)

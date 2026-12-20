@@ -239,7 +239,7 @@ body:has(#settingsDialog[open]){overflow:hidden}
 <section><div class="bar"><h2>最近 60 秒</h2><div class="legend"><span id="qcap">▮ 完成 QPS</span><span class="blue" id="pcap">━ p99</span></div></div>
 <svg id="plot" viewBox="0 0 960 210" preserveAspectRatio="none" role="img" aria-label="最近六十秒完成吞吐与尾延迟"></svg>
 <div class="bar"><small>−60 秒</small><small>−30 秒</small><small>现在</small></div></section>
-<section><div class="bar"><h2>进程资源</h2><small>CPU 100% = 1 核 · RSS 实驻内存</small></div>
+<section><div class="bar"><h2>进程资源</h2><small id="nativeProcessInfo">CPU 100% = 1 核 · RSS 实驻内存</small></div>
 <p id="processCPU"></p>
 <div class="table"><table><thead><tr><th>节点</th><th>CPU</th><th>RSS</th><th>在途 / 槽位</th><th>平均 ms</th><th>Go 协程</th><th>连接 / WS</th><th>FD</th></tr></thead><tbody id="nodes"></tbody></table></div></section>
 <section><div class="bar"><h2>协议分布</h2><small id="protocol">—</small></div></section>
@@ -620,14 +620,14 @@ async function tick(){
  }
  show(d);triage(d);document.body.dataset.offline='false';let busy=occupied(d)||(w&&occupied(w)),slow=d.p99_ms>100,err=d.rate_429>=.01||d.rate_5xx>=.001;
  set('at',new Date(d.at*1000).toLocaleTimeString('zh-CN',{hour12:false}));set('qps',fmt(d.qps));set('good','成功 '+fmt(d.success_qps)+' QPS');
- set('flight',usage(d),busy);set('slots',d.single?'单进程 · '+d.go_procs+' 核 · 等待 '+d.queue_wait_seconds+' 秒':w?'Worker '+w.inflight+' / '+w.limit+' 槽':'Worker 无采样');
+ set('flight',usage(d),busy);set('slots',d.single?(d.engine_processes>1?'Go 主服务 · 常驻引擎 '+d.engine_ready+'/'+d.engine_processes:'单进程 · '+d.go_procs+' 核')+' · 等待 '+d.queue_wait_seconds+' 秒':w?'Worker '+w.inflight+' / '+w.limit+' 槽':'Worker 无采样');
  set('p99',d.qps?fmt(d.p99_ms,2):'—',slow);set('lat',d.qps?'p50 '+fmt(d.p50_ms,2)+' · p95 '+fmt(d.p95_ms,2):'暂无请求');
  set('rates',pct(d.rate_429)+' / '+pct(d.rate_5xx),err);set('errors',d.single?'计算拒载 '+d.local_429:'429 累计：网关 '+d.local_429+' · Worker '+d.upstream_429);
  const sessions=d.max_sessions===0?wsNumber(d.sessions)+' / 不限流':wsPair(d.sessions,d.max_sessions);
  const wsRate=wsValid(d.ws_qps)?fmt(d.ws_qps):'—';
  set('protocol','HTTP '+fmt(d.http_qps)+' QPS · p50 / 95 / 99 = '+[d.http_p50_ms,d.http_p95_ms,d.http_p99_ms].map(v=>fmt(v,2)).join(' / ')+' ms · WS '+wsRate+' 消息/s · 会话 '+sessions+(d.single?' · 驻留 VM '+wsPair(d.ws_vms_live,d.ws_vms):''));
  set('count','共 '+t.requests+' · POST '+t.post+' · GET '+t.get+' · WS '+t.ws+' · 其他 4xx '+t.other_4xx+' · 5xx '+t.failed+' · 超时 '+t.timeouts);
- $('nodes').replaceChildren();row(d.single?'服务':'网关',d);if(!d.single)row('Worker',w);
+ set('nativeProcessInfo',d.engine_processes>1?'表内仅主进程；'+d.engine_ready+'/'+d.engine_processes+' 个原生引擎 RSS '+(d.native_rss_bytes<0?'—':fmt(d.native_rss_bytes/1048576)+' MiB')+'；整机指标包含全部进程':'CPU 100% = 1 核 · RSS 实驻内存');$('nodes').replaceChildren();row(d.engine_processes>1?'主进程（不含原生子进程）':d.single?'服务':'网关',d);if(!d.single)row('Worker',w);
  chart(d.history||[]);
  }catch(e){show(null);triage(null);document.body.dataset.offline='true';set('at','采样中断')}finally{polling=false}
 }

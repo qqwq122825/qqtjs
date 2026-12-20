@@ -92,3 +92,19 @@ func TestLinuxCapacityHierarchy(t *testing.T) {
 	}
 	t.Logf("v1: %d cores, %d MiB, %d available", h.Cores, h.Memory, h.Available)
 }
+
+func TestNativeRSSBudgetIncludesChildren(t *testing.T) {
+	m := NewMeter(Limits{}, 1)
+	m.EngineRSS = func() int64 { return 64 << 20 }
+	if m.costRSS(16<<20) != 80<<20 {
+		t.Fatal("native RSS missing")
+	}
+	m.EngineRSS = func() int64 { return -1 }
+	if m.costRSS(16<<20) != -1 {
+		t.Fatal("partial pool undercounted")
+	}
+	m.EngineRSS = nil
+	if m.costRSS(16<<20) != 16<<20 {
+		t.Fatal("single mode changed")
+	}
+}
