@@ -70,7 +70,8 @@ def main():
     if a.packed:
         cmd += ["--features", "anisette/packed-block-metadata,adi-macos/packed-block-metadata"]
     cmd += [TEST, "--", "--ignored", "--exact", "--nocapture", "--test-threads=1"]
-    r = subprocess.run(cmd, cwd=a.workspace.resolve(), text=True, capture_output=True)
+    r = subprocess.run(cmd, cwd=a.workspace.resolve(), universal_newlines=True,
+                       stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     (out / "stdout.txt").write_text(r.stdout)
     (out / "stderr.txt").write_text(r.stderr)
     record = {"command": cmd, "cwd": str(a.workspace.resolve()), "exit_status": r.returncode}
