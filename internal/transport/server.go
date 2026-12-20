@@ -1,0 +1,412 @@
+// Package transport handles framing, limits and overload, never the test fields.
+package transport
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"log"
+	"net"
+	"net/http"
+	"os"
+	"os/signal"
+	"runtime/debug"
+	"sync/atomic"
+	"syscall"
+	"time"
+
+	"github.com/gorilla/websocket"
+	"reception/internal/monitor"
+)
+
+type Config struct {
+	Listen                                              string
+	Slots, Sessions, Connections, Body, Message, Memory int
+	Timeout, Idle, Lifetime                             time.Duration
+}
+
+func Flags(edge bool) *Config { return FlagsAt(edge, "") }
+func FlagsAt(edge bool, listen string) *Config {
+	var c Config
+	sessions := 512
+	addr, name, slots, mem, timeout := "127.0.0.1:8081", "slots", 32, 1024, 5*time.Second
+	if edge {
+		addr, name, slots, mem, timeout = "127.0.0.1:8090", "max-inflight", 0, 768, 6*time.Second
+		sessions = 0
+	}
+	if listen != "" {
+		addr = listen
+	}
+	flag.StringVar(&c.Listen, "listen", addr, "service address")
+	flag.IntVar(&c.Slots, name, slots, "parallel calls (gateway: 0 = count only)")
+	flag.IntVar(&c.Sessions, "sessions", sessions, "open WebSockets (gateway: 0 = count only)")
+	flag.IntVar(&c.Connections, "connections", 4096, "accepted sockets")
+	flag.IntVar(&c.Message, "message", 65536, "max WebSocket text bytes")
+	flag.IntVar(&c.Body, "body", 16384, "max input bytes")
+	flag.IntVar(&c.Memory, "memory", mem, "Go soft memory budget in MiB")
+	flag.DurationVar(&c.Timeout, "timeout", timeout, "one call deadline")
+	flag.DurationVar(&c.Idle, "idle", 30*time.Second, "keep-alive / WS idle")
+	flag.DurationVar(&c.Lifetime, "lifetime", 5*time.Minute, "WS wall clock limit")
+	return &c
+}
+func (c Config) Validate(edge bool) error {
+	low, high := 1, 128
+	if edge {
+		low, high = 0, 2048
+	}
+	if c.Slots < low || c.Slots > high || c.Connections < 1 || c.Sessions < low || c.Sessions > 1024 || c.Connections < c.Sessions || c.Connections > 8192 ||
+		c.Message < 65536 || c.Message > 262144 || c.Body < 1024 || c.Body > 256<<10 || c.Memory < 128 || c.Memory > 1400 ||
+		c.Timeout < 10*time.Millisecond || c.Timeout > 10*time.Second || c.Idle < time.Second || c.Idle > 120*time.Second ||
+		c.Lifetime < c.Idle || c.Lifetime > 15*time.Minute {
+		return errors.New("server parameter out of bounds; see README.md")
+	}
+	// Without an application gate, TCP socket count bounds simultaneous inputs.
+	calls, sessions := c.Slots, c.Sessions
+	if calls == 0 {
+		calls = c.Connections
+	}
+	if sessions == 0 {
+		sessions = c.Connections
+	}
+	if calls*c.Body+sessions*c.Message > c.Memory<<19 {
+		return errors.New("input reservations exceed 1/2 of memory budget")
+	}
+	return nil
+}
+
+type Reply struct {
+	Status int
+	Body   []byte
+	End    bool
+}
+
+func Fail(code int, reason string) Reply {
+	retry := 0
+	if code == 429 {
+		retry = 1
+	}
+	b, _ := json.Marshal(struct {
+		Status int    `json:"status"`
+		Error  string `json:"error"`
+		Retry  int    `json:"retry_after,omitempty"`
+	}{code, reason, retry})
+	return Reply{Status: code, Body: b, End: code >= 500}
+}
+func send(w http.ResponseWriter, a Reply) {
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Content-Type", "application/json")
+	if a.Status == 429 {
+		w.Header().Set("Retry-After", "1")
+	}
+	w.WriteHeader(a.Status)
+	_, _ = w.Write(a.Body)
+}
+
+type Session interface {
+	Serve(*Server, *websocket.Conn)
+	Close()
+}
+type Backend interface {
+	HTTP(context.Context, string, []byte) Reply
+	Open(context.Context) (Session, int)
+}
+type Server struct {
+	Permit func(*http.Request) bool
+	Config
+	Backend       Backend
+	Meter         *monitor.Meter
+	drain         context.Context
+	closeSessions context.CancelFunc
+	stopping      atomic.Bool
+}
+
+func New(c Config, b Backend) *Server {
+	m := &monitor.Meter{}
+	m.Slots.Limit = int64(c.Slots)
+	m.Connections.Limit = int64(c.Connections)
+	m.Sessions.Limit = int64(c.Sessions)
+	drain, cancel := context.WithCancel(context.Background())
+	return &Server{Config: c, Backend: b, Meter: m, drain: drain, closeSessions: cancel}
+}
+func (s *Server) Mux(guard ...func(http.HandlerFunc) http.HandlerFunc) *http.ServeMux {
+	m := http.NewServeMux()
+	m.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) { fmt.Fprintln(w, "ok") })
+	business := func(next http.HandlerFunc) http.HandlerFunc {
+		if s.Permit == nil {
+			return next
+		}
+		return func(w http.ResponseWriter, r *http.Request) {
+			if !s.Permit(r) {
+				s.Meter.Denied.Add(1)
+				w.Header().Set("Cache-Control", "no-store")
+				send(w, Fail(http.StatusForbidden, "ip_denied"))
+				return
+			}
+			next(w, r)
+		}
+	}
+	m.HandleFunc("POST /v3/get_headers", business(s.httpCall))
+	m.HandleFunc("GET /v3/client_info", business(s.httpCall))
+	m.HandleFunc("GET /v3/provisioning_session", business(s.ws))
+	stats, metrics := s.Meter.Stats, s.Meter.Metrics
+	if len(guard) != 0 {
+		stats = guard[0](stats)
+		metrics = guard[0](metrics)
+	}
+	m.HandleFunc("GET /metrics", metrics)
+	m.HandleFunc("GET /api/stats", stats)
+	return m
+}
+func (s *Server) httpCall(w http.ResponseWriter, r *http.Request) {
+	start := time.Now()
+	status := 500
+	defer func() { s.Meter.Record(status, r.Method, time.Since(start)) }()
+	respond := func(a Reply) { status = a.Status; send(w, a) }
+	if r.ContentLength > int64(s.Body) {
+		respond(Fail(413, "too_large"))
+		return
+	}
+	if s.Stopping() {
+		respond(Fail(503, "draining"))
+		return
+	}
+	if !s.Meter.Slots.Take() {
+		s.Meter.Local429.Add(1)
+		respond(Fail(429, "busy"))
+		return
+	}
+	defer s.Meter.Slots.Release()
+	deadline := start.Add(s.Timeout)
+	_ = http.NewResponseController(w).SetReadDeadline(deadline)
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, int64(s.Body)))
+	if err != nil {
+		var tooBig *http.MaxBytesError
+		var ne net.Error
+		switch {
+		case errors.As(err, &tooBig):
+			respond(Fail(413, "too_large"))
+		case errors.As(err, &ne) && ne.Timeout():
+			respond(Fail(408, "read_timeout"))
+		default:
+			respond(Fail(400, "read_failed"))
+		}
+		return
+	}
+	ctx, cancel := context.WithDeadline(r.Context(), deadline)
+	defer cancel()
+	a := s.Backend.HTTP(ctx, r.Method, body)
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		a = Fail(504, "timeout")
+	}
+	if a.Status == 429 {
+		s.Meter.Peer429.Add(1)
+	}
+	respond(a)
+}
+func (s *Server) ws(w http.ResponseWriter, r *http.Request) {
+	if !websocket.IsWebSocketUpgrade(r) {
+		send(w, Fail(400, "upgrade_required"))
+		return
+	}
+	if s.Stopping() {
+		send(w, Fail(503, "draining"))
+		return
+	}
+	if !s.Meter.Sessions.Take() {
+		s.Meter.Local429.Add(1)
+		send(w, Fail(429, "sessions_full"))
+		return
+	}
+	defer s.Meter.Sessions.Release()
+	ctx, cancel := context.WithTimeout(r.Context(), s.Timeout)
+	peer, status := s.Backend.Open(ctx)
+	cancel()
+	if status == 429 {
+		s.Meter.Peer429.Add(1)
+	}
+	if status != 0 {
+		send(w, Fail(status, "upgrade_failed"))
+		return
+	}
+	defer peer.Close()
+	up := websocket.Upgrader{HandshakeTimeout: s.Timeout, ReadBufferSize: 2048, WriteBufferSize: 2048}
+	c, err := up.Upgrade(w, r, nil)
+	if err != nil {
+		return
+	}
+	defer c.Close()
+	c.SetReadLimit(int64(s.Message))
+	stopDrain := context.AfterFunc(s.drain, func() { CloseWS(c, 1001, "draining"); _ = c.Close() })
+	defer stopDrain()
+	peer.Serve(s, c)
+}
+func (s *Server) Stopping() bool { return s.stopping.Load() }
+func CloseWS(c *websocket.Conn, code int, reason string) {
+	_ = c.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(code, reason), time.Now().Add(200*time.Millisecond))
+}
+func CloseFor(c *websocket.Conn, status int) {
+	switch status {
+	case 429:
+		CloseWS(c, 1013, "retry_after=1")
+	case 504:
+		CloseWS(c, 4004, "timeout")
+	case 400:
+		CloseWS(c, 1008, "invalid message")
+	default:
+		CloseWS(c, 1011, "worker error")
+	}
+}
+func CloseStatus(code int) int {
+	switch code {
+	case 1013:
+		return 429
+	case 4004:
+		return 504
+	case 1009:
+		return 413
+	case 1008, 1003:
+		return 400
+	default:
+		return 502
+	}
+}
+
+// Dialogue serializes local exchanges. It is not used by the gateway.
+type Dialogue struct {
+	Hello []byte
+	Next  func(context.Context, []byte) Reply
+}
+
+func (d *Dialogue) Close() { d.Next = nil; d.Hello = nil }
+func (d *Dialogue) Serve(s *Server, c *websocket.Conn) {
+	end := time.Now().Add(s.Lifetime)
+	write := func(b []byte) error {
+		_ = c.SetWriteDeadline(earlier(time.Now().Add(s.Timeout), end))
+		return c.WriteMessage(websocket.TextMessage, b)
+	}
+	if write(d.Hello) != nil {
+		return
+	}
+	for {
+		_ = c.SetReadDeadline(earlier(time.Now().Add(s.Idle), end))
+		typ, raw, err := c.ReadMessage()
+		if err != nil {
+			var ne net.Error
+			if errors.As(err, &ne) && ne.Timeout() {
+				CloseWS(c, 1008, "session expired")
+			}
+			return
+		}
+		start := time.Now()
+		if typ != websocket.TextMessage {
+			CloseWS(c, 1003, "text only")
+			s.Meter.Record(400, "WS", time.Since(start))
+			return
+		}
+		if s.Stopping() {
+			CloseWS(c, 1001, "draining")
+			return
+		}
+		if !s.Meter.Slots.Take() {
+			s.Meter.Local429.Add(1)
+			CloseFor(c, 429)
+			s.Meter.Record(429, "WS", time.Since(start))
+			return
+		}
+		ctx, cancel := context.WithDeadline(context.Background(), earlier(start.Add(s.Timeout), end))
+		a := d.Next(ctx, raw)
+		if ctx.Err() != nil {
+			a = Fail(504, "timeout")
+		}
+		cancel()
+		if a.Status == 200 {
+			err = write(a.Body)
+		} else {
+			CloseFor(c, a.Status)
+		}
+		s.Meter.Record(a.Status, "WS", time.Since(start))
+		s.Meter.Slots.Release()
+		if err != nil || a.Status != 200 {
+			return
+		}
+		if a.End {
+			CloseWS(c, 1000, "")
+			return
+		}
+	}
+}
+func earlier(a, b time.Time) time.Time {
+	if a.Before(b) {
+		return a
+	}
+	return b
+}
+
+// Track hijacked connections as well as HTTP keep-alive sockets.
+type limited struct {
+	net.Listener
+	gate *monitor.Gate
+}
+type conn struct {
+	net.Conn
+	gate   *monitor.Gate
+	closed atomic.Bool
+}
+
+func (c *conn) Close() error {
+	if c.closed.CompareAndSwap(false, true) {
+		defer c.gate.Release()
+		return c.Conn.Close()
+	}
+	return nil
+}
+func (l limited) Accept() (net.Conn, error) {
+	for {
+		c, e := l.Listener.Accept()
+		if e != nil {
+			return nil, e
+		}
+		if l.gate.Take() {
+			return &conn{Conn: c, gate: l.gate}, nil
+		}
+		_ = c.Close()
+	}
+}
+func (s *Server) Run(mux http.Handler, fetch func(context.Context) *monitor.Node) {
+	if err := s.Validate(fetch != nil); err != nil {
+		log.Fatal(err)
+	}
+	debug.SetMemoryLimit(int64(s.Memory) << 20)
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	ln, e := net.Listen("tcp", s.Listen)
+	if e != nil {
+		log.Fatal(e)
+	}
+	s.Meter.Start(ctx, fetch)
+	srv := &http.Server{Handler: mux, ReadHeaderTimeout: 2 * time.Second, ReadTimeout: 2*time.Second + s.Timeout, WriteTimeout: 2*s.Timeout + time.Second, IdleTimeout: s.Idle, MaxHeaderBytes: 8 << 10}
+	done := make(chan struct{})
+	go func() {
+		<-ctx.Done()
+		s.stopping.Store(true)
+		limit, cancel := context.WithTimeout(context.Background(), s.Timeout+time.Second)
+		defer cancel()
+		_ = srv.Shutdown(limit)
+		for s.Meter.Slots.Used() > 0 && limit.Err() == nil {
+			time.Sleep(10 * time.Millisecond)
+		}
+		s.closeSessions()
+		for s.Meter.Sessions.Used() > 0 && limit.Err() == nil {
+			time.Sleep(10 * time.Millisecond)
+		}
+		close(done)
+	}()
+	log.Printf("listening on %s slots=%d sessions=%d", ln.Addr(), s.Slots, s.Sessions)
+	if e = srv.Serve(limited{ln, &s.Meter.Connections}); e != nil && e != http.ErrServerClosed {
+		log.Fatal(e)
+	}
+	<-done
+}

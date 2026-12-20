@@ -1,0 +1,13 @@
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>压力面板 · 登录</title><style>
+*{box-sizing:border-box}body{margin:0;background:#0b1119;color:#eef5ff;min-height:100svh;display:grid;place-items:center;font:15px/1.6 system-ui,sans-serif}
+form{width:min(90%,380px);padding:34px;border-radius:20px;background:#121d29;border:1px solid #263849}
+h1{font-size:24px;margin:12px 0 22px}label{color:#aec0d3}input,button{display:block;width:100%;border-radius:10px;padding:13px;font:inherit}
+input{margin:7px 0 14px;color:white;background:#0b1119;border:1px solid #40546b;outline-color:#56e0b7}
+button{background:#56e0b7;color:#08251e;font-weight:650;border:0;cursor:pointer}p{color:#ff986d;margin:0 0 10px}
+</style></head><body>
+<form action="/panel/login" method="post">
+<svg width="42" height="28" viewBox="0 0 42 28" fill="none"><path d="M2 18H10L16 4L24 24L30 12H40" stroke="#56e0b7" stroke-width="4" stroke-linejoin="round" stroke-linecap="round"/></svg>
+<h1>接待压力面板</h1><label>访问密码<input type="password" name="password" required autofocus autocomplete="current-password"></label>
+<p hidden id="error">密码不正确，请重新输入。</p><button>进入面板</button></form>
+<script>if(location.pathname.endsWith('/login'))document.getElementById('error').hidden=false</script></body></html>

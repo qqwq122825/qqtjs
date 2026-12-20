@@ -1,0 +1,10 @@
+/bin/
+/.run/
+/reports/
+.env
+.env.*
+*.log
+*.key
+*.pem
+.DS_Store
+/reception

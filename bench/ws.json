@@ -1,0 +1,7 @@
+[
+  {"expect":{"step":"S1","X-Field-A":"demo-07"}},
+  {"send":{"step":"F1","X-Field-B":"sample-data"},
+   "expect":{"step":"S2","X-Field-A":"demo-07","X-Field-B":"sample-data","result":941747143}},
+  {"send":{"step":"F2","X-Field-C":"finish"},
+   "expect":{"step":"S3","X-Field-A":"demo-07","X-Field-B":"sample-data","X-Field-C":"finish","result":796707873}}
+]
