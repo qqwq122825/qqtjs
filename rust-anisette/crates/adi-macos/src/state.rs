@@ -95,3 +95,59 @@ mod tests {
         assert!(filesystem(files).is_err());
     }
 }
+
+// Opt-in local profiling only. Never logs identity, state, routing, MID or OTP.
+#[cfg(test)]
+mod authorized_local_profile {
+    use super::*;
+    use anisette::protocol::HeadersRequest;
+    use std::{path::Path, time::Instant};
+
+    #[test]
+    #[ignore = "requires explicit authorized local fixture and pinned binary"]
+    fn phase_profile() {
+        let path = std::env::var("QQTJS_PROFILE_FIXTURE").expect("local fixture path required");
+        let bin = std::env::var("QQTJS_PROFILE_BINARY").expect("local binary path required");
+        let metadata = std::fs::metadata(&path).expect("local fixture unavailable");
+        assert!(metadata.is_file() && metadata.len() <= 256 * 1024);
+        let raw = std::fs::read(path).expect("local fixture read failed");
+        let binary = Binary::open(Path::new(&bin)).expect("pinned binary unavailable");
+        let started = Instant::now();
+        let ms = |d: std::time::Duration| d.as_secs_f64() * 1000.0;
+        for iteration in 0..4 {
+            if started.elapsed().as_secs() >= 45 {
+                break;
+            }
+            let t0 = Instant::now();
+            let req: HeadersRequest =
+                serde_json::from_slice(&raw).expect("invalid local fixture JSON");
+            let (id, bytes) = req.decode().expect("invalid local fixture shape");
+            let id = id.bytes();
+            let t1 = Instant::now();
+            let state = StateSnapshot::decode(&bytes, PROVIDER, BINARY_SHA256, id)
+                .expect("invalid local fixture state");
+            let fs = filesystem(state.files).expect("invalid local state files");
+            let t2 = Instant::now();
+            let mut runtime = Runtime::new(&binary).expect("runtime create failed");
+            runtime.cpu.get_data_mut().os.host_uuid = state.host_uuid;
+            runtime.cpu.get_data_mut().os.fs = fs;
+            let t3 = Instant::now();
+            runtime.boot().expect("runtime boot failed");
+            let t4 = Instant::now();
+            let routing_ok = runtime.routing(-2).is_ok();
+            let t5 = Instant::now();
+            let result = if routing_ok && runtime.request_otp(-2).is_ok() {
+                "Headers"
+            } else {
+                "GetHeadersError"
+            };
+            let t6 = Instant::now();
+            drop(runtime);
+            let t7 = Instant::now();
+            println!(
+                "NATIVE_PHASE {}",
+                serde_json::json!({"iteration":iteration,"result":result,"decode_ms":ms(t1-t0),"state_ms":ms(t2-t1),"new_ms":ms(t3-t2),"boot_ms":ms(t4-t3),"routing_ms":ms(t5-t4),"operation_ms":ms(t6-t5),"drop_ms":ms(t7-t6),"total_ms":ms(t7-t0)})
+            );
+        }
+    }
+}

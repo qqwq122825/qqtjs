@@ -13,6 +13,7 @@ import (
 // not the whole process, and excludes work delegated to other threads.
 type ComputeTime struct {
 	Wall, CPU time.Duration
+	ChildWall time.Duration // actual native-child execution wall; Wall may include RPC
 }
 
 func TimeCompute(run func()) ComputeTime {
@@ -25,7 +26,7 @@ func TimeCompute(run func()) ComputeTime {
 	run()
 	wall := time.Since(started)
 	after := threadCPU()
-	d := ComputeTime{Wall: wall, CPU: -1}
+	d := ComputeTime{Wall: wall, ChildWall: wall, CPU: -1}
 	if before >= 0 && after >= before {
 		d.CPU = after - before
 	}
@@ -60,11 +61,12 @@ func (m *Meter) RecordPost(c ComputeTime, queue, total time.Duration) {
 }
 
 type PostRow struct {
-	At    int64   `json:"at_ms"`
-	Wall  float64 `json:"compute_ms"`
-	CPU   float64 `json:"cpu_ms"`
-	Queue float64 `json:"queue_ms"`
-	Total float64 `json:"total_ms"`
+	ChildWall float64 `json:"child_wall_ms"`
+	At        int64   `json:"at_ms"`
+	Wall      float64 `json:"compute_ms"`
+	CPU       float64 `json:"cpu_ms"`
+	Queue     float64 `json:"queue_ms"`
+	Total     float64 `json:"total_ms"`
 }
 
 type PostTiming struct {
@@ -107,7 +109,7 @@ func (r *recentPosts) snapshot() *PostTiming {
 	rows := make([]PostRow, min(n, len(newest)))
 	for i := range rows {
 		p := newest[i]
-		rows[i] = PostRow{At: p.at, Wall: ms(p.Wall), CPU: -1, Queue: ms(p.queue), Total: ms(p.total)}
+		rows[i] = PostRow{At: p.at, Wall: ms(p.Wall), ChildWall: ms(p.ChildWall), CPU: -1, Queue: ms(p.queue), Total: ms(p.total)}
 		if p.CPU >= 0 {
 			rows[i].CPU = ms(p.CPU)
 		}

@@ -58,3 +58,12 @@ func TestPostConcurrent(t *testing.T) {
 	}
 	wg.Wait()
 }
+
+func TestSeparateChildWallTiming(t *testing.T) {
+	m := NewMeter(Limits{Slots: 1}, 2)
+	m.RecordPost(ComputeTime{Wall: 200 * time.Millisecond, ChildWall: 150 * time.Millisecond, CPU: 100 * time.Millisecond}, 0, 210*time.Millisecond)
+	p := m.Snapshot().PostTiming
+	if p == nil || len(p.Recent) != 1 || p.Recent[0].ChildWall != 150 || p.Recent[0].Wall != 200 || p.Recent[0].CPU != 100 {
+		t.Fatal(p)
+	}
+}

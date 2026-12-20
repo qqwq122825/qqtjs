@@ -222,23 +222,28 @@ func (s *Server) Mux(guard ...func(http.HandlerFunc) http.HandlerFunc) *http.Ser
 // A queued call keeps its original deadline, but retries against the live
 // slot ceiling. Lowering the ceiling does not interrupt running calls.
 func (s *Server) waitSlot(ctx context.Context, deadline time.Time) bool {
-	backoff := 200 * time.Microsecond
-	timer := time.NewTimer(min(time.Until(deadline), backoff))
+	// Publish the wakeup channel BEFORE retrying Take, avoiding a lost release
+	// between the caller's initial failed Take and joining the wait set.
+	changed := s.Meter.Slots.Changes()
+	// A single notification is coalesced; passing the baton wakes additional
+	// waiters after resize, cancellation or drain without waking the whole herd.
+	defer s.Meter.Slots.Notify()
+	timer := time.NewTimer(time.Until(deadline))
 	defer timer.Stop()
 	for {
-		select {
-		case <-ctx.Done():
-			return false
-		case <-timer.C:
-		}
 		if ctx.Err() != nil || s.Stopping() || !time.Now().Before(deadline) {
 			return false
 		}
 		if s.Meter.Slots.Take() {
 			return true
 		}
-		backoff = min(backoff*2, 3*time.Millisecond)
-		timer.Reset(min(time.Until(deadline), backoff))
+		select {
+		case <-ctx.Done():
+			return false
+		case <-timer.C:
+			return false
+		case <-changed:
+		}
 	}
 }
 
@@ -257,7 +262,7 @@ func (s *Server) httpCall(w http.ResponseWriter, r *http.Request) {
 			if timing.Wall > 0 && timing.CPU >= 0 {
 				cpu = ms(timing.CPU)
 			}
-			s.Debug.Record(diagnostic.Row{At: start.UnixMilli(), Status: status, Bytes: len(body), Queue: ms(queued), Read: ms(readTime), Backend: ms(backendTime), Wall: ms(timing.Wall), CPU: cpu, Total: ms(total), Slots: s.Meter.Slots.Used(), Sessions: s.Meter.Sessions.Used()}, body, replyBody)
+			s.Debug.Record(diagnostic.Row{At: start.UnixMilli(), Status: status, Bytes: len(body), Queue: ms(queued), Read: ms(readTime), Backend: ms(backendTime), Wall: ms(timing.Wall), ChildWall: ms(timing.ChildWall), Dispatch: ms(max(0, timing.Wall-timing.ChildWall)), CPU: cpu, Total: ms(total), Slots: s.Meter.Slots.Used(), Sessions: s.Meter.Sessions.Used()}, body, replyBody)
 		}
 	}()
 	respond := func(a Reply) { status = a.Status; replyBody = a.Body; timing = a.Compute; send(w, a) }
@@ -544,6 +549,7 @@ func (s *Server) Run(mux http.Handler, fetch func(context.Context) *monitor.Node
 	go func() {
 		<-ctx.Done()
 		s.stopping.Store(true)
+		s.Meter.Slots.Notify()
 		limit, cancel := context.WithTimeout(context.Background(), s.Timeout+time.Second)
 		defer cancel()
 		_ = srv.Shutdown(limit)

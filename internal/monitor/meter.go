@@ -20,6 +20,7 @@ import (
 type Gate struct {
 	n     atomic.Int64
 	limit func() int
+	wake  atomic.Pointer[chan struct{}]
 }
 
 func (g *Gate) Used() int64 { return g.n.Load() }
@@ -38,7 +39,27 @@ func (g *Gate) Take() bool {
 		}
 	}
 }
-func (g *Gate) Release() { g.n.Add(-1) }
+func (g *Gate) Release() { g.n.Add(-1); g.Notify() }
+
+// Changes lazily installs one coalescing wakeup per gate, not one timer per
+// polling interval. Notifications are hints; Take remains the admission check.
+func (g *Gate) Changes() <-chan struct{} {
+	p := g.wake.Load()
+	if p == nil {
+		c := make(chan struct{}, 1)
+		g.wake.CompareAndSwap(nil, &c)
+		p = g.wake.Load()
+	}
+	return *p
+}
+func (g *Gate) Notify() {
+	if p := g.wake.Load(); p != nil {
+		select {
+		case *p <- struct{}{}:
+		default:
+		}
+	}
+}
 
 var upperUS = [...]int64{25, 50, 75, 100, 150, 200, 250, 300, 400, 500, 750, 1000, 1500, 2000, 3000, 4000, 5000, 7500, 10000, 15000, 20000, 30000, 40000, 50000, 75000, 100000, 150000, 200000, 300000, 500000, 750000, 1000000, 1500000, 2000000, 3000000, 5000000, 10000000, 30000000, 60000000}
 
@@ -64,6 +85,7 @@ func (m *Meter) SetLimits(l Limits) {
 	m.vm.Lock()
 	m.limits.Store(&l)
 	m.vm.Unlock()
+	m.Slots.Notify()
 }
 func (m *Meter) Limits() Limits {
 	if l := m.limits.Load(); l != nil {

@@ -17,18 +17,20 @@ const Every = 10
 const maxPayload = 256 << 10
 
 type Row struct {
-	At       int64   `json:"at_ms"`
-	Status   int     `json:"status"`
-	Result   string  `json:"result"`
-	Bytes    int     `json:"input_bytes"`
-	Queue    float64 `json:"queue_ms"`
-	Read     float64 `json:"read_ms"`
-	Backend  float64 `json:"backend_ms"`
-	Wall     float64 `json:"native_wall_ms"`
-	CPU      float64 `json:"native_thread_cpu_ms"`
-	Total    float64 `json:"total_ms"`
-	Slots    int64   `json:"slots_in_use"`
-	Sessions int64   `json:"sessions_in_use"`
+	ChildWall float64 `json:"child_wall_ms"`
+	Dispatch  float64 `json:"rpc_and_dispatch_ms"`
+	At        int64   `json:"at_ms"`
+	Status    int     `json:"status"`
+	Result    string  `json:"result"`
+	Bytes     int     `json:"input_bytes"`
+	Queue     float64 `json:"queue_ms"`
+	Read      float64 `json:"read_ms"`
+	Backend   float64 `json:"backend_ms"`
+	Wall      float64 `json:"native_wall_ms"`
+	CPU       float64 `json:"native_thread_cpu_ms"`
+	Total     float64 `json:"total_ms"`
+	Slots     int64   `json:"slots_in_use"`
+	Sessions  int64   `json:"sessions_in_use"`
 }
 type event struct {
 	row     Row

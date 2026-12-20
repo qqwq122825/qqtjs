@@ -8,7 +8,7 @@
 - `timings.jsonl`：每10个POST采1个，最多10000行；第一份待捕获请求也会留下对应元数据。固定256项异步队列，满则丢采样，不等磁盘。只记时间、大小、状态和白名单枚举Headers/GetHeadersError，不记响应内容。
 - `summary.json`：生效/截止时间、总观察POST数、写入/丢弃行、样本是否保存、写入错误数，每秒更新。有效期结束或正常停止后active=false。
 
-同一请求计量：queue_ms槽等待、read_ms读请求体、backend_ms调用后端含IPC/调度、native_wall_ms原生计时、native_thread_cpu_ms子进程实际线程CPU、total_ms整体处理。非计算请求CPU=-1。它们不是不同请求的滚动均值，不能把跨线程CPU当全进程CPU。超时504保留已经返回的原生计时；槽满429也记录实际等待。
+同一请求计量：queue_ms槽等待、read_ms读请求体、backend_ms调用后端含IPC/调度、native_wall_ms兼容旧字段（多进程时含RPC的墙钟）、child_wall_ms子进程实际原生墙钟、rpc_and_dispatch_ms两者之差（IPC/编解码/调度合计，非纯socket耗时）、native_thread_cpu_ms子进程实际线程CPU、total_ms整体处理。非计算请求CPU=-1。它们不是不同请求的滚动均值，不能把跨线程CPU当全进程CPU。超时504保留已经返回的原生计时；槽满429也记录实际等待。
 
 只采POST JSON，不采WS设备认证帧。WS负载使用既有会话/VM/拒载统计与OS线程等待状态观测。采样停止不删除敏感样本；操作者分析完成后应按自己的数据保留策略处理。
 
