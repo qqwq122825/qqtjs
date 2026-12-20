@@ -31,6 +31,8 @@ func (*fakeEngine) Headers(b []byte) ([]byte, Timing, error) {
 		return []byte(strconv.Itoa(os.Getpid())), Timing{WallNS: 15, CPUNS: 7}, nil
 	case "crash":
 		os.Exit(7)
+	case "slow":
+		time.Sleep(200 * time.Millisecond)
 	case "hang":
 		time.Sleep(time.Minute)
 	case "fail":
@@ -301,4 +303,59 @@ func TestPartialStartupFailureReapsPriorChildren(t *testing.T) {
 	if first == nil || first.ProcessState == nil || !first.ProcessState.Exited() {
 		t.Fatal("prior child was not reaped")
 	}
+}
+
+func TestMultiplexedOutOfOrderReplies(t *testing.T) {
+	p, e := Start(context.Background(), config(t))
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer p.Close()
+	g := p.slots[0].get()
+	slow := make(chan error, 1)
+	go func() {
+		r, e := p.call(g, g.client, request{Op: opHeaders, Data: []byte("slow")})
+		if e == nil && string(r.Data) != "slow" {
+			e = errors.New("wrong slow response")
+		}
+		slow <- e
+	}()
+	time.Sleep(30 * time.Millisecond)
+	start := time.Now()
+	r, e := p.call(g, g.client, request{Op: opHeaders, Data: []byte("fast")})
+	if e != nil || string(r.Data) != "fast" || time.Since(start) > 150*time.Millisecond {
+		t.Fatal("multiplexed request blocked or misrouted", e, string(r.Data))
+	}
+	if e = <-slow; e != nil {
+		t.Fatal(e)
+	}
+}
+func TestThreeThousandSessionsUseFixedTransportFDs(t *testing.T) {
+	p, e := Start(context.Background(), config(t))
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer p.Close()
+	before, e := os.ReadDir("/dev/fd")
+	if e != nil {
+		t.Skip(e)
+	}
+	sessions := make([]Session, 3000)
+	for i := range sessions {
+		sessions[i], e = p.Open()
+		if e != nil {
+			t.Fatal(i, e)
+		}
+	}
+	after, e := os.ReadDir("/dev/fd")
+	if e != nil {
+		t.Fatal(e)
+	}
+	if len(after) > len(before)+8 {
+		t.Fatalf("FDs scaled with sessions: %d -> %d", len(before), len(after))
+	}
+	for _, s := range sessions {
+		s.Close()
+	}
+	t.Logf("3000 logical native sessions, parent FDs %d -> %d, fixed resident connections", len(before), len(after))
 }

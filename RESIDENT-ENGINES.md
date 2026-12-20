@@ -2,7 +2,7 @@
 
 ## 选择
 
-默认 `-engine-processes 1` 仍是原来的进程内引擎。40 逻辑核机器可试 `-engine-processes 8 -engine-go-cpus 40`：主进程保留唯一公网端口、面板、密码配置、IP 策略、全局计算槽、队列、WS 会话和 VM 名额；8 个常驻子进程通过私有 Unix socket 执行原生调用。没有每个 worker 各自一份面板设置，也没有另一组公网端口。
+默认 `-engine-processes 1` 仍是原来的进程内引擎。40 逻辑核机器可试 `-engine-processes 8 -engine-go-cpus 40`：主进程保留唯一公网端口、面板、密码配置、IP 策略、全局计算槽、队列、WS 会话和 VM 名额；8 个常驻子进程通过每子进程一条复用的私有 Unix socket 执行原生调用。没有每个 worker 各自一份面板设置，也没有另一组公网端口。
 
 ```sh
 /opt/qqtjs/bin/qqtjs -listen 0.0.0.0:8090 \
@@ -33,7 +33,7 @@ RPC 帧有长度限制；保留当前 transport 的 256 KiB 输入上限及原�
 - `/api/stats` 增加 `engine_processes`、`engine_ready`、`native_rss_bytes`；面板显示常驻引擎就绪数。
 - 进程资源表仍只表示主进程，明确标注不含子进程；整机 CPU/内存包含全部进程。原生子进程 RSS 单独显示，自动容量识别/成本采样包含主进程与子进程 RSS；缺少进程数据时视为未知，不悄悄按零算。
 - 多个进程 RSS 求和可能重复计算共享页，是保守观测而不是整机物理内存精确归属。
-- 每条 WS 增加一个私有 Unix 连接；父进程 FD 预算需要同时容纳客户端 TCP 与后端 RPC，不应只看客户端连接数。检查目标机 `/proc/PID/limits`。
+- 每个子进程仅一条复用 Unix 连接；3000 条 WS 不再增加 3000 个后端 FD。逻辑会话和请求各有独立 ID，响应可乱序返回，WS 仍固定同一子进程。父进程 FD 仍需容纳客户端 TCP、少量 RPC 和管理开销；检查目标机 `/proc/PID/limits`。
 
 ## 回退
 

@@ -8,6 +8,7 @@ import (
 	"github.com/shirou/gopsutil/v3/process"
 	"io"
 	"net"
+	"net/rpc"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -24,12 +25,14 @@ type Config struct {
 	command                   func(string, ...string) *exec.Cmd
 }
 type generation struct {
-	cmd        *exec.Cmd
-	socket     string
-	done       chan struct{}
-	ready      atomic.Bool
-	busy, live atomic.Int64
-	kill       sync.Once
+	client      *rpc.Client
+	nextSession atomic.Uint64
+	cmd         *exec.Cmd
+	socket      string
+	done        chan struct{}
+	ready       atomic.Bool
+	busy, live  atomic.Int64
+	kill        sync.Once
 }
 
 func (g *generation) abort() {
@@ -42,6 +45,9 @@ func (g *generation) abort() {
 		_ = g.cmd.Process.Kill()
 	})
 	<-g.done
+	if g.client != nil {
+		_ = g.client.Close()
+	}
 }
 
 type slot struct {
@@ -161,8 +167,8 @@ func (p *Pool) spawn(index int) (*generation, error) {
 		}
 		conn, e := net.DialTimeout("unix", socket, 100*time.Millisecond)
 		if e == nil {
-			r, callErr := exchange(conn, request{Op: opInfo}, p.cfg.Timeout)
-			conn.Close()
+			g.client = rpc.NewClientWithCodec(&clientCodec{c: conn})
+			r, callErr := p.call(g, g.client, request{Op: opInfo})
 			var profile struct {
 				ClientInfo string `json:"client_info"`
 				UserAgent  string `json:"user_agent"`
@@ -245,15 +251,14 @@ func (p *Pool) choose(session bool) (*generation, error) {
 	best.busy.Add(1)
 	return best, nil
 }
-func (p *Pool) dial(g *generation) (net.Conn, error) {
-	c, e := net.DialTimeout("unix", g.socket, p.cfg.Timeout)
-	if e != nil {
-		g.ready.Store(false)
-		g.abort()
+func (p *Pool) dial(g *generation) (*rpc.Client, error) {
+	if g.client == nil {
+		return nil, errors.New("native RPC unavailable")
 	}
-	return c, e
+	return g.client, nil
 }
-func (p *Pool) call(g *generation, c net.Conn, q request) (response, error) {
+
+func (p *Pool) call(g *generation, c *rpc.Client, q request) (response, error) {
 	r, e := exchange(c, q, p.cfg.Timeout)
 	if e != nil {
 		// Operation errors have an acknowledged response and no untracked work.
@@ -277,7 +282,6 @@ func (p *Pool) Info() ([]byte, error) {
 	if e != nil {
 		return nil, e
 	}
-	defer c.Close()
 	r, e := p.call(g, c, request{Op: opInfo})
 	return r.Data, e
 }
@@ -294,7 +298,6 @@ func (p *Pool) Headers(b []byte) ([]byte, Timing, error) {
 	if e != nil {
 		return nil, Timing{}, e
 	}
-	defer c.Close()
 	r, e := p.call(g, c, request{Op: opHeaders, Data: b})
 	return r.Data, r.Timing, e
 }
@@ -308,24 +311,24 @@ func (p *Pool) Open() (Session, error) {
 	if e != nil {
 		return nil, e
 	}
-	r, e := p.call(g, c, request{Op: opOpen})
+	id := g.nextSession.Add(1)
+	r, e := p.call(g, c, request{Op: opOpen, Session: id})
 	if e != nil {
-		c.Close()
 		return nil, e
 	}
 	if len(r.Data) == 0 {
-		c.Close()
 		g.abort()
 		return nil, errors.New("missing session greeting")
 	}
 	g.live.Add(1)
-	return &remoteSession{pool: p, g: g, conn: c, hello: r.Data}, nil
+	return &remoteSession{pool: p, g: g, conn: c, id: id, hello: r.Data}, nil
 }
 
 type remoteSession struct {
 	pool             *Pool
 	g                *generation
-	conn             net.Conn
+	conn             *rpc.Client
+	id               uint64
 	hello            []byte
 	mu               sync.Mutex
 	terminal, closed bool
@@ -340,7 +343,7 @@ func (s *remoteSession) Step(b []byte) ([]byte, bool) {
 	}
 	s.g.busy.Add(1)
 	defer s.g.busy.Add(-1)
-	r, e := s.pool.call(s.g, s.conn, request{Op: opStep, Data: b})
+	r, e := s.pool.call(s.g, s.conn, request{Op: opStep, Session: s.id, Data: b})
 	if e != nil {
 		s.terminal = true
 		return nil, true
@@ -356,11 +359,11 @@ func (s *remoteSession) Close() {
 	}
 	s.closed = true
 	defer s.g.live.Add(-1)
-	defer s.conn.Close()
+
 	if s.terminal {
 		return
 	}
-	_, _ = s.pool.call(s.g, s.conn, request{Op: opClose})
+	_, _ = s.pool.call(s.g, s.conn, request{Op: opClose, Session: s.id})
 	s.terminal = true
 }
 func (p *Pool) Status() (int, int) {
