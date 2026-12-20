@@ -1,4 +1,4 @@
-//go:build !customworker
+//go:build mockworker
 
 // Package worker selects a backend at build time. The default is the frozen fixture.
 package worker

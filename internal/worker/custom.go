@@ -1,4 +1,4 @@
-//go:build customworker
+//go:build !mockworker
 
 // Package worker is the optional implementation boundary.
 // Real implementation: stateless HTTP forwarding and a per-connection WS relay

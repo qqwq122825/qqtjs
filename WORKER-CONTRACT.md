@@ -88,7 +88,7 @@ result = (x + y) mod M            # 完成所有轮次后
 
 ## 4. Worker 替换边界
 
-**只改 [internal/worker/custom.go](internal/worker/custom.go) 中的实现。** 默认占位版和自定义版通过互斥的 Go 构建标签选择。单文件入口和独立 Worker 入口都调用 `worker.New()`；无需改入口、网关或启动脚本。
+**只改 [internal/worker/custom.go](internal/worker/custom.go) 中的实现。** 默认构建即 `custom.go`（真实实现）；占位版用 `-tags mockworker` 选择（互斥的 Go 构建标签）。单文件入口和独立 Worker 入口都调用 `worker.New()`；无需改入口、网关或启动脚本。
 
 | 归属 | 文件 / 符号 | 冻结后怎么处理 |
 |---|---|---|
@@ -107,11 +107,11 @@ result = (x + y) mod M            # 完成所有轮次后
 
 | 构建命令（仓库根目录） | 用途 |
 |---|---|
-| `go build -o bin/qqtjs .` | 默认占位版，保留第 2 节的字段、序列和确定性结果。 |
-| `go build -tags customworker -o bin/qqtjs-custom .` | 选择预留实现，启动时使用另一空闲端口，例如 `bin/qqtjs-custom -listen 127.0.0.1:18090`。 |
-| `go build -tags customworker -o bin/qqtjs-custom-worker ./mock-worker` | 可选的独立 Worker（仅历史/联调模式）。它独立启动后用原有 `WORKER_URL` 接入网关。 |
+| `go build -o bin/qqtjs .` | **默认真实实现**（`internal/worker/custom.go`）；宝塔部署用这条。 |
+| `go build -tags mockworker -o bin/qqtjs-mock .` | 占位版，保留第 2 节的字段、序列和确定性结果（回归/压测对照）。 |
+| `go build -tags mockworker -o bin/qqtjs-mock-worker ./mock-worker` | 占位独立 Worker（仅历史/联调模式），用原有 `WORKER_URL` 接入网关。 |
 
-预留版没有业务逻辑：直接调用 GET、POST 均返回 **501**，WS 握手在升级前返回 **501**，不发送占位帧，不会悄悄切回占位结果。`/healthz` 只证明进程存活。上述 501 是直连预留版的响应；双进程网关仍按既有规则处理后端升级失败。切回占位版时去掉 `-tags customworker` 重新构建，或选择原先的默认文件。
+默认构建的真实实现（`internal/worker/custom.go`）按契约转发到本机 v3 上游；占位版（`-tags mockworker`）保留原来的字段、序列与确定性结果。旧的 `-tags customworker` 仍可编译，等价于默认，可不再使用。
 
 `skeleton-v1.0.0` 是 Git 冻结标签，不是 Go 构建标签。原协议回归使用默认构建，空实现不能作为生产就绪或占位压测通过的依据。
 

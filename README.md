@@ -6,7 +6,7 @@
 
 ## 冻结版 · skeleton-v1.0.0
 
-**仓库、Go 模块都叫 `qqtjs`。主程序统一为 `bin/qqtjs`，压测用 `bin/qqtjs bench`。** 默认提供可验证的占位协议。以后只写 [internal/worker/custom.go](internal/worker/custom.go)，用 `-tags customworker` 构建启用。接口边界见 [WORKER-CONTRACT §4](WORKER-CONTRACT.md#4-worker-替换边界)。
+**仓库、Go 模块都叫 `qqtjs`。主程序统一为 `bin/qqtjs`，压测用 `bin/qqtjs bench`。** 默认构建即真实实现（`internal/worker/custom.go`，直接 `go build` 生效）；占位版用 `-tags mockworker` 构建。接口边界见 [WORKER-CONTRACT §4](WORKER-CONTRACT.md#4-worker-替换边界)。
 
 | 运行方式 | 实际默认值 | 如何调整 |
 |---|---|---|
@@ -37,13 +37,13 @@
 在项目根目录构建，下面两个文件互不覆盖：
 
 ```sh
-# 默认：跑占位协议和可校验的计算；用于 smoke 和验收。
+# 默认：真实实现（直接 go build 即生效，宝塔部署用这条）。
 go build -trimpath -o bin/qqtjs .
-# 可选：只选自定义实现。未填写时直接访问 HTTP、WS 握手均为 501，不会回退到占位结果。
-go build -trimpath -tags customworker -o bin/qqtjs-custom .
+# 可选：占位版，用于回归和压测对照。
+go build -trimpath -tags mockworker -o bin/qqtjs-mock .
 ```
 
-`customworker` 是 **Go 构建标签**，不是启动参数或 Git 标签。测试版默认绑定回环地址；以后要在宝塔选用它，在原来的服务器编译命令中加 `-tags customworker`，保留原监听设置及 `-o bin/qqtjs`。去掉标签重新构建即可切回占位版。切换前先在独立环境确认实现完整，不要拿空实现替换在运行的服务。
+`mockworker` 是 **Go 构建标签**，不是启动参数或 Git 标签。默认绑定回环地址；部署时保留原来的服务器编译命令与 `-o bin/qqtjs` 即可，不需要额外标签。旧的 `-tags customworker` 仍可编译（等价于默认，可不再使用）。
 
 ## 查看统计：先登录面板
 

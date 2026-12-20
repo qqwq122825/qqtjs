@@ -9,9 +9,9 @@ url=${WORKER_URL:-http://127.0.0.1:$worker}
 port() { case "$1" in ''|*[!0-9]*) return 1;; esac; [ "$1" -gt 0 ] && [ "$1" -le 65535 ]; }
 port "$edge" && port "$worker" || { echo 'invalid port' >&2; exit 2; }
 build(){
-  go build -trimpath -o bin/qqtjs .
+  go build -trimpath -tags mockworker -o bin/qqtjs .
   go build -trimpath -o bin/qqtjs-gateway ./gateway
-  go build -trimpath -o bin/qqtjs-worker ./mock-worker
+  go build -trimpath -tags mockworker -o bin/qqtjs-worker ./mock-worker
   go build -trimpath -o bin/qqtjs-alt-worker ./alt-worker
 }
 own(){
