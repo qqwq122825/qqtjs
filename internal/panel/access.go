@@ -46,7 +46,9 @@ func New() *Access {
 	if len(pass) > 256 {
 		log.Fatal("PANEL_PASSWORD over 256 bytes")
 	}
-	a := &Access{digest: sha256.Sum256([]byte(pass)), localOnly: len(pass) < 12, disabled: pass == ""}
+	// Per-process compatibility setting; never relax the password-file policy.
+	shortOptIn := os.Getenv("PANEL_ALLOW_SHORT_PASSWORD") == "1" && len(pass) >= 6
+	a := &Access{digest: sha256.Sum256([]byte(pass)), localOnly: len(pass) < 12 && !shortOptIn, disabled: pass == ""}
 	if _, err := rand.Read(a.key[:]); err != nil {
 		log.Fatal(err)
 	}

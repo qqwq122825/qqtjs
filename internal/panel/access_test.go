@@ -10,6 +10,7 @@ import (
 )
 
 func TestPanel(t *testing.T) {
+	t.Setenv("PANEL_ALLOW_SHORT_PASSWORD", "")
 	const localDefault = "test-only"
 	t.Setenv("PANEL_PASSWORD", localDefault)
 	a := New()
@@ -68,6 +69,7 @@ func TestPanel(t *testing.T) {
 }
 
 func TestPanelUnconfigured(t *testing.T) {
+	t.Setenv("PANEL_PASSWORD_FILE", "")
 	t.Setenv("PANEL_PASSWORD", "")
 	mux := http.NewServeMux()
 	New().Register(mux)
@@ -77,5 +79,30 @@ func TestPanelUnconfigured(t *testing.T) {
 	mux.ServeHTTP(w, req)
 	if w.Code != 503 || len(w.Result().Cookies()) != 0 {
 		t.Fatal("empty credentials enabled")
+	}
+}
+
+func TestShortPasswordOptIn(t *testing.T) {
+	t.Setenv("PANEL_STATE_DIR", t.TempDir())
+	t.Setenv("PANEL_PASSWORD_FILE", "")
+	for _, tt := range []struct {
+		pass, flag string
+		want       int
+	}{
+		{"demo06", "", 403}, {"demo06", "true", 403}, {"demo06", "1", 303}, {"tiny", "1", 403}, {"", "1", 503}, {"long-test-password", "", 303},
+	} {
+		t.Setenv("PANEL_PASSWORD", tt.pass)
+		t.Setenv("PANEL_ALLOW_SHORT_PASSWORD", tt.flag)
+		a := New()
+		mux := http.NewServeMux()
+		a.Register(mux)
+		r := httptest.NewRequest("POST", "http://service.example/panel/login", strings.NewReader(url.Values{"password": {tt.pass}}.Encode()))
+		r.RemoteAddr = "192.0.2.7:8010"
+		r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		w := httptest.NewRecorder()
+		mux.ServeHTTP(w, r)
+		if w.Code != tt.want {
+			t.Fatalf("flag=%q length=%d got %d, want %d", tt.flag, len(tt.pass), w.Code, tt.want)
+		}
 	}
 }
