@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"runtime"
 	"runtime/debug"
 	"sync/atomic"
 	"syscall"
@@ -26,13 +27,21 @@ type Config struct {
 	Listen                                              string
 	Slots, Sessions, Connections, Body, Message, Memory int
 	Timeout, Idle, Lifetime                             time.Duration
+	QueueWait                                           time.Duration
 }
 
 func Flags(edge bool) *Config { return FlagsAt(edge, "") }
 func FlagsAt(edge bool, listen string) *Config {
 	var c Config
 	sessions := 512
-	addr, name, slots, mem, timeout := "127.0.0.1:8081", "slots", 32, 1024, 5*time.Second
+	slots := runtime.GOMAXPROCS(0)
+	if slots < 1 {
+		slots = 1
+	}
+	if slots > 128 {
+		slots = 128
+	}
+	addr, name, mem, timeout := "127.0.0.1:8081", "slots", 1024, 5*time.Second
 	if edge {
 		addr, name, slots, mem, timeout = "127.0.0.1:8090", "max-inflight", 0, 768, 6*time.Second
 		sessions = 0
@@ -50,6 +59,7 @@ func FlagsAt(edge bool, listen string) *Config {
 	flag.DurationVar(&c.Timeout, "timeout", timeout, "one call deadline")
 	flag.DurationVar(&c.Idle, "idle", 30*time.Second, "keep-alive / WS idle")
 	flag.DurationVar(&c.Lifetime, "lifetime", 5*time.Minute, "WS wall clock limit")
+	flag.DurationVar(&c.QueueWait, "queue-wait", 3*time.Second, "bounded wait for a compute slot before 429 (0 = reject immediately)")
 	return &c
 }
 func (c Config) Validate(edge bool) error {
@@ -60,7 +70,7 @@ func (c Config) Validate(edge bool) error {
 	if c.Slots < low || c.Slots > high || c.Connections < 1 || c.Sessions < low || c.Sessions > 1024 || c.Connections < c.Sessions || c.Connections > 8192 ||
 		c.Message < 65536 || c.Message > 262144 || c.Body < 1024 || c.Body > 256<<10 || c.Memory < 128 || c.Memory > 1400 ||
 		c.Timeout < 10*time.Millisecond || c.Timeout > 10*time.Second || c.Idle < time.Second || c.Idle > 120*time.Second ||
-		c.Lifetime < c.Idle || c.Lifetime > 15*time.Minute {
+		c.Lifetime < c.Idle || c.Lifetime > 15*time.Minute || c.QueueWait < 0 || c.QueueWait > 60*time.Second {
 		return errors.New("server parameter out of bounds; see README.md")
 	}
 	// Without an application gate, TCP socket count bounds simultaneous inputs.
@@ -160,6 +170,47 @@ func (s *Server) Mux(guard ...func(http.HandlerFunc) http.HandlerFunc) *http.Ser
 	m.HandleFunc("GET /api/stats", stats)
 	return m
 }
+
+// takeSlot takes a compute slot, waiting up to QueueWait when none is free.
+// QueueWait == 0 keeps the old immediate-reject behavior.
+func (s *Server) takeSlot(ctx context.Context) bool {
+	if s.Meter.Slots.Take() {
+		return true
+	}
+	if s.QueueWait <= 0 {
+		return false
+	}
+	deadline := time.Now().Add(s.QueueWait)
+	backoff := 200 * time.Microsecond
+	for {
+		if !time.Now().Before(deadline) || ctx.Err() != nil {
+			return false
+		}
+		if s.Stopping() {
+			return false
+		}
+		if s.Meter.Slots.Take() {
+			return true
+		}
+		d := backoff
+		if rem := time.Until(deadline); rem < d {
+			d = rem
+		}
+		if d > 0 {
+			t := time.NewTimer(d)
+			select {
+			case <-ctx.Done():
+				t.Stop()
+				return false
+			case <-t.C:
+			}
+		}
+		if backoff < 2*time.Millisecond {
+			backoff *= 2
+		}
+	}
+}
+
 func (s *Server) httpCall(w http.ResponseWriter, r *http.Request) {
 	start := time.Now()
 	status := 500
@@ -173,7 +224,7 @@ func (s *Server) httpCall(w http.ResponseWriter, r *http.Request) {
 		respond(Fail(503, "draining"))
 		return
 	}
-	if !s.Meter.Slots.Take() {
+	if !s.takeSlot(r.Context()) {
 		s.Meter.Local429.Add(1)
 		respond(Fail(429, "busy"))
 		return
@@ -310,11 +361,16 @@ func (d *Dialogue) Serve(s *Server, c *websocket.Conn) {
 			CloseWS(c, 1001, "draining")
 			return
 		}
-		if !s.Meter.Slots.Take() {
-			s.Meter.Local429.Add(1)
-			CloseFor(c, 429)
-			s.Meter.Record(429, "WS", time.Since(start))
-			return
+		{
+			wctx, wcancel := context.WithDeadline(context.Background(), earlier(time.Now().Add(s.QueueWait), end))
+			ok := s.takeSlot(wctx)
+			wcancel()
+			if !ok {
+				s.Meter.Local429.Add(1)
+				CloseFor(c, 429)
+				s.Meter.Record(429, "WS", time.Since(start))
+				return
+			}
 		}
 		ctx, cancel := context.WithDeadline(context.Background(), earlier(start.Add(s.Timeout), end))
 		a := d.Next(ctx, raw)

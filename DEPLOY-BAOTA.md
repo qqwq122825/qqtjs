@@ -1,12 +1,12 @@
 # 换服务器：用宝塔部署 qqtjs
 
-**部署方式：GitHub 存源码，新服务器编译，宝塔负责启动和重启。** 一个 Go 单进程使用多核，HTTP、WebSocket 和管理面板共用 **8090**。不上传旧机器的程序，不用装 Rust，不用再建 Worker、数据库或第二个端口。
+**部署方式：GitHub 存源码，新服务器编译，宝塔负责启动和重启。** 一个 Go 单进程使用多核，HTTP、WebSocket 和管理面板共用 **8090**。在目标机上原生编译 Rust 静态库和 Go 程序，不用再建 Worker、数据库或第二个端口。
 
 - **第一次换机**：按第 1–7 步操作。先保留旧机，等新机验收通过再切换客户端。
 - **已有项目，只更新代码**：直接看第 8 步，不重复克隆或添加项目。
 - **两个面板别混淆**：宝塔管理进程、环境变量和防火墙；qqtjs 的 `/panel` 查看压力、设置业务 IP 白名单。
 
-> 下文以 Linux 宝塔面板 v13 的菜单为例。网址里的 `NEW_IP` 换成新服务器 IPv4 地址。终端只做 Git 拉取和 Go 编译，其余操作都在界面完成。
+> 下文以 Linux 宝塔面板 v13 的菜单为例。网址里的 `NEW_IP` 换成新服务器 IPv4 地址。终端只做 Git 拉取和构建，其余操作都在界面完成。
 
 ## 1. 旧机先留好三项设置
 
@@ -14,10 +14,11 @@
 2. **旧服务面板 → 计算接口访问权限**：记下是「允许所有 IP」还是「仅白名单」。如启用了白名单，复制规则到安全位置，稍后在新机粘贴。旧机状态文件在 `/www/server/qqtjs-data/ip-policy.json`，不随 Git 迁移。
 3. 记录客户端使用的旧地址和可用版本。不要先停旧机。已建立的 WS 会话、面板登录状态和最近 60 秒的统计不会迁移。
 
-## 2. 新机准备：安装 Go、建数据目录
+## 2. 新机准备：安装工具链、建数据目录
 
 - **宝塔 → 网站 → Go项目 → SDK版本管理**：安装 Go **1.23 或更高版本**，将「命令行版本」选为已安装的版本。本项目原部署用 Go 1.26.12。切换全局版本前先确认不会影响同机其他项目。新机还需安装 Git，并能访问 GitHub 和 Go 模块下载源。
 - **宝塔 → 文件 → 根目录 → www → server → 新建 → 新建文件夹**：只新建 `qqtjs-data`。在「权限/所有者」中确认运行用户 `www` 能读写，建议目录权限 `700`、所有者 `www`。不要给整个 `/www/server` 改权限。
+- 按 [Linux 原生构建](README.md#linux-原生构建) 配齐 rustc、cargo、CMake、Make 或 Ninja、C 编译器、ar 和 libclang 开发库。另行将匹配的 `CoreADI-26.x86_64` 放到 `/www/server/qqtjs-data/`，确保 `www` 可读；不要提交到 Git。
 - 确认 8090 没有被其他项目占用。先保持端口仅可信来源可达，特别是旧机已启用白名单时。
 
 | 用途 | 新机绝对路径 | 谁创建 |
@@ -34,12 +35,12 @@
 
 ```sh
 git clone --single-branch --branch main https://github.com/qqwq122825/qqtjs.git /www/server/qqtjs
-go build -C /www/server/qqtjs -trimpath -ldflags="-s -w -X main.defaultHost=0.0.0.0" -o bin/qqtjs .
+/www/server/qqtjs/build-bt.sh --cgo
 ```
 
 首次编译可能显示下载依赖。等提示符返回且无报错，关闭终端，刷新 **文件 → /www/server/qqtjs/bin**，应看到 `qqtjs` 文件，`www` 需有执行权限（如 `755/root`）。更新时还要核对文件修改时间。编译报错不要启动或重启。
 
-**保留编译命令最后的点和引号。** `-C` 指定源码目录；`-X main.defaultHost=0.0.0.0` 让程序监听外部网卡。直接运行普通的 `go build .` 默认只监听本机。
+**保留 `--cgo`。** 该分支先编译本机 Rust 静态库，再链接 Go 程序，默认监听所有网卡。不加该选项生成的是不含引擎的交叉编译版。
 
 ## 4. 宝塔图形界面添加 Go 项目
 
@@ -58,19 +59,21 @@ go build -C /www/server/qqtjs -trimpath -ldflags="-s -w -X main.defaultHost=0.0.
 
 ### 环境变量：二选一
 
-**方案 A：沿用固定密码。** 把下面第二行等号右边整段换成自己保存的密码，再粘贴。不要把示例文字当密码。推荐使用独立的 12–256 字节长密码。
+**方案 A：沿用固定密码。** 把下面 `PANEL_PASSWORD=` 右边整段换成自己保存的密码，再粘贴。不要把示例文字当密码。推荐使用独立的 12–256 字节长密码。
 
 ```text
 PANEL_STATE_DIR=/www/server/qqtjs-data
+QQTJS_ADI_BINARY=/www/server/qqtjs-data/CoreADI-26.x86_64
 PANEL_PASSWORD=替换成实际密码
 ```
 
 **原机若用的是 6–11 字节短密码**，且确实要保持相同的远程登录方式，还需单独加一行 `PANEL_ALLOW_SHORT_PASSWORD=1`。否则短密码只允许本机登录。这个开关只对当前项目生效，不建议在公网启用。
 
-**方案 B：新机自动生成长密码。** 只填这两行，首次启动后去宝塔「文件」查看下方 `panel-password` 文件。重启后密码不变。不要预先创建空文件。
+**方案 B：新机自动生成长密码。** 填写以下三行，首次启动后去宝塔「文件」查看下方 `panel-password` 文件。重启后密码不变。不要预先创建空文件。
 
 ```text
 PANEL_STATE_DIR=/www/server/qqtjs-data
+QQTJS_ADI_BINARY=/www/server/qqtjs-data/CoreADI-26.x86_64
 PANEL_PASSWORD_FILE=/www/server/qqtjs-data/panel-password
 ```
 
@@ -95,12 +98,11 @@ PANEL_PASSWORD_FILE=/www/server/qqtjs-data/panel-password
 | 验收项 | 怎么操作 | 正常结果 |
 |---|---|---|
 | 服务存活 | 浏览器打开 `http://NEW_IP:8090/healthz` | 显示 `ok` |
-| GET | 允许访问的客户端打开 `http://NEW_IP:8090/v3/client_info` | `{"a":"sample-a","b":"sample-b"}` |
+| GET | 允许访问的客户端打开 `http://NEW_IP:8090/v3/client_info` | HTTP 200，JSON 含 `client_info` 和 `user_agent` |
 | 面板 | 打开 `http://NEW_IP:8090/panel` | 登录后 CPU、内存、压力每秒刷新；空闲时 P99 可为「—」 |
-| POST | 用原客户端向 `http://NEW_IP:8090/v3/get_headers` 发送 JSON `{"id":"demo-07","blob":"sample-data"}` | HTTP 200，`result` 为 `941747143`，两个回显字段不变 |
-| WS | 用原客户端连接 `ws://NEW_IP:8090/v3/provisioning_session` | 先收到 S1，再按 F1 → S2 → F2 → S3 完成，正常关闭码 1000 |
+| 业务联调 | 用自己的测试客户端验证 POST 和 WS | 按客户端预期完成；不要用占位版的示例字段验收真实引擎 |
 
-浏览器地址栏只能直接测 GET。POST 和 WS 的完整字段示例见 [Worker 契约](WORKER-CONTRACT.md)。需要验证白名单时，从**网络层已放行、应用层不在名单**的客户端访问业务接口，应返回 403，并在面板看到「IP 拦截」。
+浏览器地址栏只能直接测 GET。需要验证白名单时，从**网络层已放行、应用层不在名单**的客户端访问业务接口，应返回 403，并在面板看到「IP 拦截」。
 
 ## 7. 切换新机和回退
 
@@ -114,7 +116,7 @@ PANEL_PASSWORD_FILE=/www/server/qqtjs-data/panel-password
 
 ```sh
 git -C /www/server/qqtjs pull --ff-only origin main
-go build -C /www/server/qqtjs -trimpath -ldflags="-s -w -X main.defaultHost=0.0.0.0" -o bin/qqtjs .
+/www/server/qqtjs/build-bt.sh --cgo
 ```
 
 然后点 **网站 → Go项目 → qqtjs → 设置 → 服务状态 → 重启**。重新查项目日志和 `/healthz`，登录面板复核白名单。重启会中断现有 WS 并使面板会话失效，选低流量时段操作。只改说明文档时，无需重新编译或重启。
@@ -127,6 +129,7 @@ go build -C /www/server/qqtjs -trimpath -ldflags="-s -w -X main.defaultHost=0.0.
 | 目录已存在，克隆失败 | 确认是本项目仓库才用第 8 步；其他目录不要覆盖 |
 | 启动后立即停止 | 项目日志中查端口冲突、执行权限、配置目录写权限或密码文件错误 |
 | 显示运行中但外网超时或 502 | 顺序查监听地址、宝塔规则、云安全组、代理；502 本身不能确定原因 |
+| 健康检查正常，GET 返回 503 | 确认用 `--cgo` 构建，检查 `QQTJS_ADI_BINARY` 绝对路径、文件版本和读取权限；修正后重启 |
 | 健康检查正常，业务接口 403 | 对照面板的计算接口访问权限和客户端出口 IP；不必反复放行防火墙 |
 | 面板 403 / 503 / 登录 401 | 分别检查短密码限制、是否已配置密码、输入是否正确。更改环境变量后保存并确认项目已重启 |
 | 白名单保存失败或重启后不见了 | 查看 `PANEL_STATE_DIR` 是否仍指向同一个绝对目录，`www` 能否写入；配置损坏时会拒绝业务请求，可进面板修复 |

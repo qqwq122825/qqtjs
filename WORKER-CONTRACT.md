@@ -1,10 +1,10 @@
 # 本地占位 Worker 契约 v1
 
-当前实现以需求方最后指定的 S1 → F1 → S2 → F2 → S3、扁平 POST、GET 为准。以下都是测试字段和合成数据，没有身份、凭证、设备或结算含义。仅面向隔离环境。数值示例为随附验收实测；大小、时限和取值范围是协议配置，不是吞吐结论。
+以下占位协议仅适用于 `-tags mockworker`，以需求方最后指定的 S1 → F1 → S2 → F2 → S3、扁平 POST、GET 为准。以下都是测试字段和合成数据，没有身份、凭证、设备或结算含义。仅面向隔离环境。数值示例为随附验收实测；大小、时限和取值范围是协议配置，不是吞吐结论。
 
 ## 单进程（默认）与双进程（历史/联调）
 
-宝塔版 main.go 在同一进程内通过 worker.New() 注入后端（默认 compute.Worker），不开 8081；使用相同的 HTTP/WS 路径和字段。网关字节中继只涉及原双进程部署。单进程和双进程网关的 /panel、/api/stats、/metrics 都受面板密码保护；双进程 Worker 的内部采样接口仅供本机网关使用。根程序默认运行 Go 内核 internal/kernel/reference.go:Run，可选 Rust 内核 rust-worker/lib.rs:work_block。压测入口为同一程序的 bench 子命令，不是 HTTP 暴露的远程发压接口。
+宝塔版 main.go 在同一进程内通过 worker.New() 注入后端，不开 8081。默认版本通过 cgo 调用 Rust，和占位版共用路由，但业务字段不同。网关字节中继只涉及原双进程部署。单进程和双进程网关的 /panel、/api/stats、/metrics 都受面板密码保护；双进程 Worker 的内部采样接口仅供本机网关使用。占位版默认运行 Go 内核 internal/kernel/reference.go:Run，可选 Rust 内核 rust-worker/lib.rs:work_block。压测入口为同一程序的 bench 子命令，不是 HTTP 暴露的远程发压接口。
 
 ## 1. 固定传输边界
 
@@ -81,14 +81,14 @@ result = (x + y) mod M            # 完成所有轮次后
 ## 3. 边界、失败和统计
 
 - 默认 HTTP 请求 16 KiB、网关接收的 Worker HTTP 响应 64 KiB；WS 每条消息 64 KiB。空闲 30 s，总时长 5 min，Worker 每步 5 s、网关每步 6 s。HTTP 请求取消随上下文传递；计算定期检查取消。不做应用重试。
-- **网关缺省不按速率、CPU、在途或 WS 会话数限流**。0 代表仅计数。Worker 默认 32 个计算槽、512 条 WS 会话；没有应用等待队列。底层 TCP、FD、报文和时间边界不取消。
+- **网关缺省不按速率、CPU、在途或 WS 会话数限流**。0 代表仅计数。Worker 计算槽默认 = 本机可用核数（`GOMAXPROCS(0)`，1..128）、512 条 WS 会话；没有应用等待队列。底层 TCP、FD、报文和时间边界不取消。
 - HTTP 输入不合法 400；读超时 408；过大 413；Worker 满或 WS 握手满 429，Retry-After: 1；依赖故障 502、退出中 503、超时 504。错误体为 `{"status":429,"error":"busy","retry_after":1}` 这类独立对象；不是成功消息的外壳。
 - WS 升级后不发送伪造的 HTTP 响应：正常 1000，退出 1001，二进制 1003，字段/顺序/空闲不合规 1008，超长 1009，依赖错误 1011，过载 1013（reason: retry_after=1，统计为 429），步超时 4004（统计为 504）。不能透明恢复或静默重放。
 - 统计以完成的 HTTP 调用与 WS 客户端消息为单位；S1、握手、控制帧和面板请求不是计算请求。每进程 local_429 表示本地拒绝，upstream_429 表示收到后端拒绝，两项也包含握手拒绝，不能再和 totals.rejected 累加。面板每秒取一次 Worker 的 /api/stats，主要字段为 at（Unix 秒）、limit、inflight、sessions、max_sessions、avg_ms、cpu_pct、rss_bytes、goroutines、connections、fd、go_procs。无采样显示不可用，不阻塞计算。
 
 ## 4. Worker 替换边界
 
-**只改 [internal/worker/custom.go](internal/worker/custom.go) 中的实现。** 默认构建即 `custom.go`（真实实现）；占位版用 `-tags mockworker` 选择（互斥的 Go 构建标签）。单文件入口和独立 Worker 入口都调用 `worker.New()`；无需改入口、网关或启动脚本。
+[internal/worker/custom.go](internal/worker/custom.go) 通过 `native_cgo.go` 调用 `rust-anisette/` 内的实现；占位版用 `-tags mockworker` 选择（互斥的 Go 构建标签）。单文件入口和独立 Worker 入口都调用 `worker.New()`；无需改入口、网关或启动脚本。
 
 | 归属 | 文件 / 符号 | 冻结后怎么处理 |
 |---|---|---|
@@ -107,12 +107,12 @@ result = (x + y) mod M            # 完成所有轮次后
 
 | 构建命令（仓库根目录） | 用途 |
 |---|---|
-| `go build -o bin/qqtjs .` | **默认真实实现**（`internal/worker/custom.go`）；宝塔部署用这条。 |
+| `./build-bt.sh --cgo` | **默认真实实现**；在目标 Linux 机器编译，见 [构建与运行](README.md#linux-原生构建)。 |
 | `go build -tags mockworker -o bin/qqtjs-mock .` | 占位版，保留第 2 节的字段、序列和确定性结果（回归/压测对照）。 |
 | `go build -tags mockworker -o bin/qqtjs-mock-worker ./mock-worker` | 占位独立 Worker（仅历史/联调模式），用原有 `WORKER_URL` 接入网关。 |
 
-默认构建的真实实现（`internal/worker/custom.go`）按契约转发到本机 v3 上游；占位版（`-tags mockworker`）保留原来的字段、序列与确定性结果。旧的 `-tags customworker` 仍可编译，等价于默认，可不再使用。
+真实实现使用进程内引擎，运行时需提供 `-adi-binary` 或设置 `QQTJS_ADI_BINARY`。关闭 cgo 后不提供引擎；占位版（`-tags mockworker`）保留原来的字段、序列与确定性结果。旧的 `-tags customworker` 仍可编译，等价于默认，可不再使用。
 
-`skeleton-v1.0.0` 是 Git 冻结标签，不是 Go 构建标签。原协议回归使用默认构建，空实现不能作为生产就绪或占位压测通过的依据。
+`skeleton-v1.0.0` 是 Git 冻结标签，不是 Go 构建标签。原占位协议回归使用 `-tags mockworker`，空实现不能作为生产就绪或占位压测通过的依据。
 
 接待层的 IP 白名单在业务处理器前检查。被拦截的 HTTP 请求或 WS 握手返回 403（ip_denied），不会转发给 Worker；这不是 WS 关闭码。已升级的连接和 Worker 内部契约不变。

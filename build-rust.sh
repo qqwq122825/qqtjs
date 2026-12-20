@@ -1,5 +1,5 @@
 #!/bin/sh
-# Optional build-time choice only; default 'go build .' needs no Rust or C compiler.
+# Optional mockworker kernel only. For the native engine use build-anisette.sh.
 set -eu
 cd "$(dirname "$0")"
 mkdir -p bin

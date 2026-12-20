@@ -2,15 +2,42 @@
 
 > **换服务器或更新版本？** 看 [宝塔图形化部署与换机手册](DEPLOY-BAOTA.md)，按表填写项目参数、迁移白名单并验收。
 
-**现在首选一个程序，一个 8090 端口。** 不用启动第二个 Worker。Go 版 HTTP、WS、占位计算、登录页、压力面板都在同一文件。只在手动运行 bench 子命令时才发起本地压测。
+**单进程、单端口（8090）**。默认 Worker 通过 cgo 调用进程内的 Rust 引擎，无需另启 Worker。占位版使用 `-tags mockworker`，只用于回归和压测。见 [Worker 边界](WORKER-CONTRACT.md#4-worker-替换边界)。
 
-## 冻结版 · skeleton-v1.0.0
+## Linux 原生构建
 
-**仓库、Go 模块都叫 `qqtjs`。主程序统一为 `bin/qqtjs`，压测用 `bin/qqtjs bench`。** 默认构建即真实实现（`internal/worker/custom.go`，直接 `go build` 生效）；占位版用 `-tags mockworker` 构建。接口边界见 [WORKER-CONTRACT §4](WORKER-CONTRACT.md#4-worker-替换边界)。
+在**目标 Linux 服务器**的仓库根目录执行。需要 Go ≥ 1.23、Rust ≥ 1.95（rustc、cargo）、CMake、Make 或 Ninja、clang 或 gcc、ar 和 libclang 开发库（即使选用 gcc，bindgen 也需要 libclang）。首次构建需能下载 Go 和 Cargo 依赖。
+
+```sh
+./build-bt.sh --cgo
+```
+
+等价的分步命令：
+
+```sh
+./build-anisette.sh
+CGO_ENABLED=1 go build -trimpath -ldflags="-s -w -X main.defaultHost=0.0.0.0" -o bin/qqtjs .
+```
+
+[独立 Rust 工作区](rust-anisette/Cargo.toml)包含 `anisette`、`adi-macos` 和 `anisette-ffi`。第一步按 `Cargo.lock` 编译，在 `bin/` 生成 `libanisette_ffi.a`。macOS 构建会用 Perl 把残留的 Mach-O 段名 `__LLVM` 等长替换为 `__LVMX`，不改 Cargo 原件；Linux 直接使用 ELF 归档。第二步链接生成 `bin/qqtjs`，默认监听 `0.0.0.0:8090`。静态库只在链接时使用，更新 Rust 源码后须重新执行两步。
+
+`--cgo` 只构建本机系统与架构，不要把 macOS 的库拷给 Linux。原来的 `./build-bt.sh [输出目录]` 仍可交叉编译 Linux amd64、arm64，默认输出到 `bin/linux/<架构>/qqtjs`。**这两个版本关闭了 cgo，没有进程内引擎**，传入 `-adi-binary` 也不能启用它。
+
+## 运行：指定 ADI 文件
+
+构建不需要 Apple 二进制，仓库也不包含它。运行时提供与 [adi-macos 固定校验值](rust-anisette/crates/adi-macos/src/lib.rs) 匹配、服务用户可读的文件。以下两种方式任选一种：
+
+```sh
+./bin/qqtjs -adi-binary /www/server/qqtjs-data/CoreADI-26.x86_64
+# 或在宝塔项目的环境变量中设置 QQTJS_ADI_BINARY
+QQTJS_ADI_BINARY=/www/server/qqtjs-data/CoreADI-26.x86_64 ./bin/qqtjs
+```
+
+`-adi-binary` 优先于环境变量。两者都未设置时，按**进程工作目录**依次查找 `CoreADI-26.x86_64`、`assets/CoreADI-26.x86_64`、`bin/CoreADI-26.x86_64`。宝塔建议用绝对路径。引擎在首次使用时初始化一次；缺文件、权限不足或校验不通过时，`/healthz` 仍可能正常而 `/v3/client_info` 返回 503。修正后重启进程再检查。
 
 | 运行方式 | 实际默认值 | 如何调整 |
 |---|---|---|
-| **宝塔单文件版（推荐）** | **`-slots 32`、`-sessions 512`**，单端口 8090 | 在项目执行命令末尾加这两个参数。不要设置为 0；这里不读取 INFLIGHT / EDGE_SESSIONS。 |
+| **宝塔单文件版（推荐）** | **`-slots` 默认= 本机可用核数（GOMAXPROCS(0)，1..128）、`-sessions 512`**，单端口 8090 | 自动按核数取槽位；要手工指定再在项目执行命令末尾加 `-slots N`。不要设置为 0；这里不读取 INFLIGHT / EDGE_SESSIONS。 |
 | 双进程网关（历史/联调） | `INFLIGHT=0`、`EDGE_SESSIONS=0` | **0 只是计数**，不按这两项拦截，不代表关闭服务或取消 Worker 的保护。 |
 | 双进程 Worker（历史/联调） | `SLOTS=32`、`SESSIONS=512` | 由 run.sh 传给 Worker。默认 8081 仅内部使用。 |
 
@@ -18,32 +45,25 @@
 
 ## 宝塔部署
 
-1. 仅提交源码。首次将仓库克隆到独立目录，后续只做快进拉取。服务器需要 Go ≥ 1.23。示例（在仓库根目录）：
-
-   ```sh
-   git pull --ff-only origin main
-   go build -trimpath -ldflags="-s -w -X main.defaultHost=0.0.0.0" -o bin/qqtjs .
-   ```
-
-   编译成功再重启。普通 `go build .` 默认绑定回环地址。这里显式改成所有网卡，监听 8090；不要将此目录当静态网站根目录。构建产物在 bin/，不入库。需要本地交叉编译时才使用 build-bt.sh。
-2. 在宝塔「网站 → Go项目 → 添加项目」，选择刚生成的 bin/qqtjs，运行用户 www，端口 8090，使用默认执行命令。不要把编译或压测写进启动命令。另建一个仅供此应用使用、www 可写、在仓库和网站之外的目录，设置 PANEL_STATE_DIR 为该目录，PANEL_PASSWORD_FILE 为其中一个新文件的绝对路径。首次启动自动生成随机密码，后续重启复用。无需再启动独立 Worker。以后拉取、编译后在这个项目里点重启。
+1. 首次将仓库克隆到独立目录。更新时在仓库根目录执行 `git pull --ff-only origin main`，再执行 `./build-bt.sh --cgo`，成功后才重启。不要将源码目录当作静态网站根目录。
+2. 在宝塔「网站 → Go项目 → 添加项目」，选择刚生成的 bin/qqtjs，运行用户 www，端口 8090，使用默认执行命令，设置上文的 `QQTJS_ADI_BINARY`。不要把编译或压测写进启动命令。另建一个仅供此应用使用、www 可写、在仓库和网站之外的目录，设置 PANEL_STATE_DIR 为该目录，PANEL_PASSWORD_FILE 为其中一个新文件的绝对路径。首次启动自动生成随机密码，后续重启复用。无需再启动独立 Worker。以后拉取、编译后在这个项目里点重启。
 3. 只允许你自己的客户端 IP 访问端口。HTTP 没有传输加密，计算接口没有认证；只在可信网络用，不建议直接暴露公网。如不用随机密码文件，也可在宝塔项目环境变量设置 `PANEL_PASSWORD`（至少 12 字节，至多 256 字节），重启生效。只需密码，无用户名。未设置密码时管理端点关闭，计算接口不受影响。短于 12 字节的密码默认仅限本机。兼容开关 `PANEL_ALLOW_SHORT_PASSWORD=1` 仅允许当前进程显式配置的 6–11 字节环境变量密码用于远程登录，不适用于密码文件；默认关闭，不建议在公网使用。不要把密码写入仓库。[HTTP 传输说明](https://cheatsheetseries.owasp.org/cheatsheets/Session_Management_Cheat_Sheet.html#transport-layer-security)
 4. 客户端地址为 http://服务器IP:8090/v3/get_headers、http://服务器IP:8090/v3/client_info、ws://服务器IP:8090/v3/provisioning_session；面板 http://服务器IP:8090/panel。健康检查 /healthz。面板登录后可浏览 /api/stats 和 /metrics。登录 Cookie 有效 8 小时，重启失效；退出清除当前浏览器 Cookie。管理密码不要放进 URL。
 
-**只看一个压力百分比**：首页直接显示整机 CPU 和内存使用率、内存已用/总量、服务 CPU、P99 响应延迟、平均耗时与在途数。P99 超过 100 ms 时独立提示慢响应。每秒取整机 CPU、整机内存、服务 CPU 占可用核的比例、计算槽、WS 会话、连接占用率的最大值，若当秒有拒载则标为 100%。70% 提醒，90% 建议减量；不启用 CPU 自动限流。它是服务压力指数，并非宝塔整机 CPU，也不是“还可加多少 QPS”。采样不可用显示 —。详情默认折叠。主机内存 = 总量 − 系统可用量，含其他程序；CPU 是相邻采样差值；容器内可能反映宿主机口径。没有完成请求时显示 —，并提示处理中数量。服务 P99 为固定直方图桶上界，不代表客户端网络延迟。单文件版只有内置计算服务的资源保护（默认 32 个计算槽、512 个 WS 会话、4096 个 TCP 连接，-slots、-sessions、-connections 可调），不再叠加网关准入门槛。
+**只看一个压力百分比**：首页直接显示整机 CPU 和内存使用率、内存已用/总量、服务 CPU、P99 响应延迟、平均耗时与在途数。P99 超过 100 ms 时独立提示慢响应。每秒取整机 CPU、整机内存、服务 CPU 占可用核的比例、计算槽、WS 会话、连接占用率的最大值，若当秒有拒载则标为 100%。70% 提醒，90% 建议减量；不启用 CPU 自动限流。它是服务压力指数，并非宝塔整机 CPU，也不是“还可加多少 QPS”。采样不可用显示 —。详情默认折叠。主机内存 = 总量 − 系统可用量，含其他程序；CPU 是相邻采样差值；容器内可能反映宿主机口径。没有完成请求时显示 —，并提示处理中数量。服务 P99 为固定直方图桶上界，不代表客户端网络延迟。单文件版只有内置计算服务的资源保护（计算槽默认 = 本机可用核数、512 个 WS 会话、4096 个 TCP 连接，-slots、-sessions、-connections 可调），不再叠加网关准入门槛。
 
 ## 选择 Worker（不改网关）
 
-在项目根目录构建，下面两个文件互不覆盖：
+本地调试可保留默认回环监听地址，分别构建：
 
 ```sh
-# 默认：真实实现（直接 go build 即生效，宝塔部署用这条）。
-go build -trimpath -o bin/qqtjs .
-# 可选：占位版，用于回归和压测对照。
-go build -trimpath -tags mockworker -o bin/qqtjs-mock .
+./build-anisette.sh
+CGO_ENABLED=1 go build -trimpath -o bin/qqtjs .
+# 独立的占位版，无需先编译 Rust 库
+CGO_ENABLED=0 go build -trimpath -tags mockworker -o bin/qqtjs-mock .
 ```
 
-`mockworker` 是 **Go 构建标签**，不是启动参数或 Git 标签。默认绑定回环地址；部署时保留原来的服务器编译命令与 `-o bin/qqtjs` 即可，不需要额外标签。旧的 `-tags customworker` 仍可编译（等价于默认，可不再使用）。
+`mockworker` 是 **Go 构建标签**，不是启动参数。下文的合成数据和压测场景只适用于占位版。
 
 ## 查看统计：先登录面板
 
@@ -86,24 +106,24 @@ go build -trimpath -tags mockworker -o bin/qqtjs-mock .
 
 ## 在你自己的服务器测 1 万次/秒
 
-先用宝塔启动；选空闲时段，在项目根目录运行。默认只访问本机 127.0.0.1:8090，不使用真实业务。先低速试，再逐步加量。以下数值是目标，不是承诺：
+先在隔离环境启动 `bin/qqtjs-mock`，不要和真实服务共用端口。另开终端在项目根目录运行。默认只访问本机 127.0.0.1:8090，不使用真实业务。先低速试，再逐步加量。以下数值是目标，不是承诺：
 
 ```sh
-bin/qqtjs bench -mode post -once
-bin/qqtjs bench -rate 1000 -duration 5s
-bin/qqtjs bench -mode post -workload small -rate 10000 -duration 30s -conns 256
-bin/qqtjs bench -mode post -workload small -rate 10500 -duration 60s -conns 512
-bin/qqtjs bench -mode ws -workload small -rate 300 -duration 10s -conns 64
+bin/qqtjs-mock bench -mode post -once
+bin/qqtjs-mock bench -rate 1000 -duration 5s
+bin/qqtjs-mock bench -mode post -workload small -rate 10000 -duration 30s -conns 256
+bin/qqtjs-mock bench -mode post -workload small -rate 10500 -duration 60s -conns 512
+bin/qqtjs-mock bench -mode ws -workload small -rate 300 -duration 10s -conns 64
 ```
 
 看 success_qps（校验通过的完成速率）、p99_ms、dropped（压测端未发出）、429、5xx、mismatch、transport_errors。peak_inflight 是客户端同时执行中的事务峰值，**不是每秒吞吐**。压测程序与被测服务同机抢 CPU，不能当公网性能。程序只允许回环压测。
 
-## 计算在哪里？能用多核吗？
+## 占位计算在哪里？能用多核吗？
 
 - [internal/compute/protocol.go](internal/compute/protocol.go) 的 Worker.calculate 选择 small/medium/large；[internal/kernel/reference.go](internal/kernel/reference.go) 的 Run 负责双整数迭代。小档每请求 2048 轮，非外部业务。
 - 计算按不同请求分配给 Go 协程，可并行使用多核；单次迭代依赖上轮结果，不会把一条请求自动拆成多核。不要把生产 GOMAXPROCS 固定为 4；换核后重启，展开面板确认可用并行度。[Go 运行时](https://pkg.go.dev/runtime#GOMAXPROCS)
-- 可选 `./build-rust.sh` 需要本机构建工具 rustc、ar、Go、C 编译器；在目标系统构建 bin/qqtjs-rust 即可。它是同一个 Go 程序静态链接 [Rust 运算内核](rust-worker/lib.rs)，不是额外的独立 Rust 服务器。交付 Linux 文件默认全 Go。没有宣称 Rust 一定更快。
-- 若只做本机开发：`go run .`，另开终端 `go run . bench -once`。面板 [http://127.0.0.1:8090/panel](http://127.0.0.1:8090/panel)。
+- 可选 `./build-rust.sh` 需要本机构建工具 rustc、ar、Go、C 编译器；在目标系统构建 bin/qqtjs-rust 即可。它是同一个 Go 程序静态链接 [Rust 运算内核](rust-worker/lib.rs)，不是额外的独立 Rust 服务器。该脚本只用于占位版，与 `build-anisette.sh` 无关。
+- 若只做本机开发：`go run -tags mockworker .`，另开终端 `go run -tags mockworker . bench -once`。面板 [http://127.0.0.1:8090/panel](http://127.0.0.1:8090/panel)。
 
 ---
 

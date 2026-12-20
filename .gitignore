@@ -6,5 +6,8 @@
 *.log
 *.key
 *.pem
+!/rust-anisette/crates/anisette/apple-root-ca.pem
+/rust-anisette/target/
+CoreADI-26.x86_64
 .DS_Store
 /qqtjs
