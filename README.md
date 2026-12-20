@@ -4,9 +4,16 @@
 
 ## 宝塔部署
 
-1. Linux x86_64（包括 AMD EPYC）使用交付目录 linux/reception-amd64，ARM64 用 linux/reception-arm64。只上传对应的一个，给它执行权限。也可以在源码目录运行 `./build-bt.sh` 自行生成 bin/linux 下的两个文件。预编译版本的主机默认值为 0.0.0.0，端口默认 8090；本地源码直接 `go run .` 则只监听 127.0.0.1。
-2. 宝塔「网站 → Go项目 → 添加项目」，执行文件选刚上传的程序，端口 8090，默认命令，运行用户 www。不要把压测命令填为启动命令。无需安装 Go、Rust 或 Nginx。[宝塔官方说明](https://blog.bt.cn/baota-go-project-deploy/)
-3. 只允许你自己的客户端 IP 访问端口。HTTP 没有传输加密，计算接口没有认证；只在可信网络用，不建议直接暴露公网。远程查看时在宝塔项目环境变量设置 `PANEL_PASSWORD`（至少 12 字节，至多 256 字节），重启生效。只需密码，无用户名。未设置密码时管理端点关闭，计算接口不受影响。短于 12 字节的密码仅限本机。请在宝塔项目的环境变量中设置独立的随机长密码，不要把密码写入仓库。[HTTP 传输说明](https://cheatsheetseries.owasp.org/cheatsheets/Session_Management_Cheat_Sheet.html#transport-layer-security)
+1. 仅提交源码。首次将仓库克隆到独立目录，后续只做快进拉取。服务器需要 Go ≥ 1.23。示例（在仓库根目录）：
+
+   ```sh
+   git pull --ff-only origin main
+   go build -trimpath -ldflags="-s -w -X main.defaultHost=0.0.0.0" -o bin/qqtjs .
+   ```
+
+   编译成功再重启。普通 `go build .` 默认绑定回环地址。这里显式改成所有网卡，监听 8090；不要将此目录当静态网站根目录。构建产物在 bin/，不入库。需要本地交叉编译时才使用 build-bt.sh。
+2. 在宝塔「网站 → Go项目 → 添加项目」，选择刚生成的 bin/qqtjs，运行用户 www，端口 8090，使用默认执行命令。不要把编译或压测写进启动命令。另建一个仅供此应用使用、www 可写、在仓库和网站之外的目录，设置 PANEL_STATE_DIR 为该目录，PANEL_PASSWORD_FILE 为其中一个新文件的绝对路径。首次启动自动生成随机密码，后续重启复用。无需再启动独立 Worker。以后拉取、编译后在这个项目里点重启。
+3. 只允许你自己的客户端 IP 访问端口。HTTP 没有传输加密，计算接口没有认证；只在可信网络用，不建议直接暴露公网。如不用随机密码文件，也可在宝塔项目环境变量设置 `PANEL_PASSWORD`（至少 12 字节，至多 256 字节），重启生效。只需密码，无用户名。未设置密码时管理端点关闭，计算接口不受影响。短于 12 字节的密码仅限本机。不要把密码写入仓库。[HTTP 传输说明](https://cheatsheetseries.owasp.org/cheatsheets/Session_Management_Cheat_Sheet.html#transport-layer-security)
 4. 客户端地址为 http://服务器IP:8090/v3/get_headers、http://服务器IP:8090/v3/client_info、ws://服务器IP:8090/v3/provisioning_session；面板 http://服务器IP:8090/panel。健康检查 /healthz。面板登录后可浏览 /api/stats 和 /metrics。登录 Cookie 有效 8 小时，重启失效；退出清除当前浏览器 Cookie。管理密码不要放进 URL。
 
 **只看一个压力百分比**：首页直接显示整机 CPU 和内存使用率、内存已用/总量、服务 CPU、P99 响应延迟、平均耗时与在途数。P99 超过 100 ms 时独立提示慢响应。每秒取整机 CPU、整机内存、服务 CPU 占可用核的比例、计算槽、WS 会话、连接占用率的最大值，若当秒有拒载则标为 100%。70% 提醒，90% 建议减量；不启用 CPU 自动限流。它是服务压力指数，并非宝塔整机 CPU，也不是“还可加多少 QPS”。采样不可用显示 —。详情默认折叠。主机内存 = 总量 − 系统可用量，含其他程序；CPU 是相邻采样差值；容器内可能反映宿主机口径。没有完成请求时显示 —，并提示处理中数量。服务 P99 为固定直方图桶上界，不代表客户端网络延迟。单文件版只有内置计算服务的资源保护（默认 32 个计算槽、512 个 WS 会话、4096 个 TCP 连接，-slots、-sessions、-connections 可调），不再叠加网关准入门槛。
