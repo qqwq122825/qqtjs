@@ -27,7 +27,7 @@ try:
  for label,binary,phase in [('upstream',a.baseline,a.phase_baseline),('event',a.candidate,a.phase_candidate)]:
   before=resource.getrusage(resource.RUSAGE_CHILDREN);start=time.monotonic()
   command=['runuser','-u','www','--','env','QQTJS_PROFILE_FIXTURE='+a.fixture,'QQTJS_PROFILE_BINARY='+a.coreadi,phase,'--exact','state::authorized_local_profile::phase_profile','--ignored','--nocapture']
-  run=subprocess.run(command,text=True,capture_output=True,timeout=min(20,remaining()))
+  run=subprocess.run(command,universal_newlines=True,stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=min(20,remaining()))
   after=resource.getrusage(resource.RUSAGE_CHILDREN);phases=[]
   for line in run.stdout.splitlines():
    if line.startswith('NATIVE_PHASE '):phases.append(json.loads(line[len('NATIVE_PHASE '):]))
@@ -46,7 +46,7 @@ try:
     except OSError:pass
     time.sleep(.1)
    else:raise RuntimeError('isolated service not ready')
-   pid=int(subprocess.check_output(['systemctl','show','-p','MainPID',unit],text=True).strip().split('=')[1]);children=list(map(int,subprocess.check_output(['pgrep','-P',str(pid)],text=True).split()));assert len(children)==8
+   pid=int(subprocess.check_output(['systemctl','show','-p','MainPID',unit],universal_newlines=True).strip().split('=')[1]);children=list(map(int,subprocess.check_output(['pgrep','-P',str(pid)],universal_newlines=True).split()));assert len(children)==8
    pre=stats();assert pre['engine_ready']==8
    body=Path(a.fixture).read_bytes();assert 0<len(body)<=256*1024
    def call(_):
@@ -58,7 +58,7 @@ try:
    pids=[pid]+children;before_ticks=sum(ticks(x) for x in pids);started=time.monotonic()
    with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:responses=list(pool.map(call,range(16)))
    duration=time.monotonic()-started;after_ticks=sum(ticks(x) for x in pids);assert all(x[0] for x in responses)
-   post=stats();assert post['engine_ready']==8 and sorted(map(int,subprocess.check_output(['pgrep','-P',str(pid)],text=True).split()))==sorted(children)
+   post=stats();assert post['engine_ready']==8 and sorted(map(int,subprocess.check_output(['pgrep','-P',str(pid)],universal_newlines=True).split()))==sorted(children)
    latency=sorted(x[1] for x in responses);cpu_ms=1000*(after_ticks-before_ticks)/os.sysconf('SC_CLK_TCK')
    row.update(api_requests=16,api_concurrency=8,api_headers=16,api_elapsed_seconds=duration,api_headers_per_second=16/duration,api_p95_ms=latency[15],all9process_cpu_ms=cpu_ms,cpu_ms_per_headers=cpu_ms/16,post_timing=post.get('post_timing'),global_slots=post['limit'],global_sessions=post['max_sessions'],engine_ready=post['engine_ready'])
    save();print('NATIVE_API_SUMMARY '+json.dumps({k:v for k,v in row.items() if k not in ['phase_rows','post_timing']}),flush=True)
