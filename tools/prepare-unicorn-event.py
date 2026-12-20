@@ -18,8 +18,11 @@ if out.exists():raise SystemExit('output exists; select fresh external build spa
 if out==workspace or workspace in out.parents or out==src or src in out.parents:raise SystemExit('external output directory required')
 out.mkdir(parents=True,mode=0o700)
 vendor=out/'unicorn-engine-sys';tree=out/'workspace'
-shutil.copytree(src,vendor,ignore=shutil.ignore_patterns('target','.git'))
-shutil.copytree(workspace,tree,ignore=shutil.ignore_patterns('target','.git'))
+shutil.copytree(src,vendor,ignore=shutil.ignore_patterns('.git'))
+def ignore_workspace_build(path,names):
+ return {n for n in names if n=='.git' or (n=='target' and Path(path).resolve()==workspace)}
+shutil.copytree(workspace,tree,ignore=ignore_workspace_build)
+assert (vendor/'qemu/target/i386/arch_memory_mapping.c').read_bytes()==(src/'qemu/target/i386/arch_memory_mapping.c').read_bytes()
 s=raw.decode();fragment=(Path(__file__).with_name('unicorn-event-timer.c.inc')).read_text()
 anchor='#define TIMEOUT_STEP 2 // microseconds'
 assert s.count(anchor)==1;s=s.replace(anchor,fragment+'\n'+anchor)
