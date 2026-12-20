@@ -7,11 +7,13 @@ import (
 	"flag"
 	"log"
 	"os"
+	"qqtjs/internal/diagnostic"
 	"qqtjs/internal/load"
 	"qqtjs/internal/panel"
 	"qqtjs/internal/transport"
 	"qqtjs/internal/worker"
 	"runtime"
+	"time"
 )
 
 var defaultHost = "127.0.0.1"
@@ -31,6 +33,8 @@ func main() {
 	engineCPUs := flag.Int("engine-go-cpus", runtime.GOMAXPROCS(0), "total Go execution budget divided across native children")
 	socket := flag.String("engine-worker-socket", "", "internal private native engine Unix socket")
 	parent := flag.Int("engine-parent-pid", 0, "internal native engine parent PID")
+	debugDir := flag.String("debug-dir", "", "owner-only local diagnostics directory (off by default)")
+	debugWindow := flag.Duration("debug-duration", 15*time.Minute, "diagnostic capture window (maximum30m)")
 	flag.Parse()
 	if *socket != "" {
 		if err := worker.ServeNativeProcess(*socket, *parent); err != nil {
@@ -56,6 +60,15 @@ func main() {
 		defer pool.Close()
 	}
 	app := transport.New(*c, worker.New())
+	capture, err := diagnostic.New(*debugDir, *debugWindow)
+	if err != nil {
+		log.Fatal(err)
+	}
+	if capture != nil {
+		defer capture.Close()
+		app.Debug = capture
+		log.Printf("bounded private POST diagnostics enabled at %s; window=%s; no public debug endpoint", capture.Dir, *debugWindow)
+	}
 	if pool != nil {
 		app.Meter.EngineStatus = pool.Status
 		app.Meter.EngineRSS = pool.RSS

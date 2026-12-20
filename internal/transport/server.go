@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
+	"qqtjs/internal/diagnostic"
 	"qqtjs/internal/monitor"
 )
 
@@ -173,6 +174,7 @@ type Backend interface {
 	Open(context.Context) (Session, int)
 }
 type Server struct {
+	Debug  *diagnostic.Recorder
 	Permit func(*http.Request) bool
 	Config
 	Backend       Backend
@@ -243,8 +245,22 @@ func (s *Server) waitSlot(ctx context.Context, deadline time.Time) bool {
 func (s *Server) httpCall(w http.ResponseWriter, r *http.Request) {
 	start := time.Now()
 	status := 500
-	defer func() { s.Meter.Record(status, r.Method, time.Since(start)) }()
-	respond := func(a Reply) { status = a.Status; send(w, a) }
+	var queued, readTime, backendTime time.Duration
+	var body, replyBody []byte
+	var timing monitor.ComputeTime
+	defer func() {
+		total := time.Since(start)
+		s.Meter.Record(status, r.Method, total)
+		if s.Debug != nil && r.Method == http.MethodPost {
+			ms := func(d time.Duration) float64 { return float64(d) / float64(time.Millisecond) }
+			cpu := -1.0
+			if timing.Wall > 0 && timing.CPU >= 0 {
+				cpu = ms(timing.CPU)
+			}
+			s.Debug.Record(diagnostic.Row{At: start.UnixMilli(), Status: status, Bytes: len(body), Queue: ms(queued), Read: ms(readTime), Backend: ms(backendTime), Wall: ms(timing.Wall), CPU: cpu, Total: ms(total), Slots: s.Meter.Slots.Used(), Sessions: s.Meter.Sessions.Used()}, body, replyBody)
+		}
+	}()
+	respond := func(a Reply) { status = a.Status; replyBody = a.Body; timing = a.Compute; send(w, a) }
 	if r.ContentLength > int64(s.Body) {
 		respond(Fail(413, "too_large"))
 		return
@@ -254,7 +270,6 @@ func (s *Server) httpCall(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	rc := http.NewResponseController(w)
-	var queued time.Duration
 	if !s.Meter.Slots.Take() {
 		waitStart := time.Now()
 		wait := s.Meter.Limits().QueueWait
@@ -264,6 +279,7 @@ func (s *Server) httpCall(w http.ResponseWriter, r *http.Request) {
 			_ = rc.SetWriteDeadline(start.Add(wait + 2*s.Timeout + time.Second))
 		}
 		if wait == 0 || !s.waitSlot(r.Context(), start.Add(wait)) {
+			queued = time.Since(waitStart)
 			s.Meter.Local429.Add(1)
 			s.Meter.SlotRejected()
 			respond(Fail(429, "busy"))
@@ -275,7 +291,10 @@ func (s *Server) httpCall(w http.ResponseWriter, r *http.Request) {
 	defer s.Meter.Slots.Release()
 	deadline := time.Now().Add(s.Timeout)
 	_ = rc.SetReadDeadline(deadline)
-	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, int64(s.Body)))
+	readStart := time.Now()
+	var err error
+	body, err = io.ReadAll(http.MaxBytesReader(w, r.Body, int64(s.Body)))
+	readTime = time.Since(readStart)
 	if err != nil {
 		var tooBig *http.MaxBytesError
 		var ne net.Error
@@ -292,6 +311,7 @@ func (s *Server) httpCall(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithDeadline(r.Context(), deadline)
 	defer cancel()
 	var a Reply
+	backendStart := time.Now()
 	if r.Method == http.MethodPost && (s.Meter.Single || s.VM.Total > 0) {
 		if !s.Meter.BeginPost() {
 			s.Meter.Local429.Add(1)
@@ -305,8 +325,11 @@ func (s *Server) httpCall(w http.ResponseWriter, r *http.Request) {
 	} else {
 		a = s.Backend.HTTP(ctx, r.Method, body)
 	}
+	backendTime = time.Since(backendStart)
+	timing = a.Compute
 	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 		a = Fail(504, "timeout")
+		a.Compute = timing
 	}
 	if a.Status == 429 {
 		s.Meter.Peer429.Add(1)
