@@ -24,3 +24,18 @@ func TestTraceNumericWhitelistAndContext(t *testing.T) {
 		t.Fatal("unbounded duration")
 	}
 }
+
+func TestAccountingModeEnum(t *testing.T) {
+	tr := &Trace{Mode: 1}
+	if tr.Accounting() != "query" || !tr.Valid() {
+		t.Fatal(tr)
+	}
+	tr.Mode = 2
+	if tr.Accounting() != "packed-v1" || !tr.Valid() {
+		t.Fatal(tr)
+	}
+	tr.Mode = 3
+	if tr.Valid() {
+		t.Fatal("unknown mode accepted")
+	}
+}

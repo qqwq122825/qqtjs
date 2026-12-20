@@ -264,7 +264,7 @@ func (s *Server) httpCall(w http.ResponseWriter, r *http.Request) {
 			if timing.Wall > 0 && timing.CPU >= 0 {
 				cpu = ms(timing.CPU)
 			}
-			s.Debug.Record(diagnostic.Row{Protocol: "POST", Profiled: profiled, NativeStages: timing.Trace.Milliseconds(), At: start.UnixMilli(), Status: status, Bytes: len(body), Queue: ms(queued), Read: ms(readTime), Backend: ms(backendTime), Wall: ms(timing.Wall), ChildWall: ms(timing.ChildWall), Dispatch: ms(max(0, timing.Wall-timing.ChildWall)), CPU: cpu, Total: ms(total), Slots: s.Meter.Slots.Used(), Sessions: s.Meter.Sessions.Used()}, body, replyBody)
+			s.Debug.Record(diagnostic.Row{Protocol: "POST", Profiled: profiled, NativeStages: timing.Trace.Milliseconds(), NativeAccounting: timing.Trace.Accounting(), At: start.UnixMilli(), Status: status, Bytes: len(body), Queue: ms(queued), Read: ms(readTime), Backend: ms(backendTime), Wall: ms(timing.Wall), ChildWall: ms(timing.ChildWall), Dispatch: ms(max(0, timing.Wall-timing.ChildWall)), CPU: cpu, Total: ms(total), Slots: s.Meter.Slots.Used(), Sessions: s.Meter.Sessions.Used()}, body, replyBody)
 		}
 	}()
 	respond := func(a Reply) { status = a.Status; replyBody = a.Body; timing = a.Compute; send(w, a) }
@@ -509,7 +509,7 @@ func (d *Dialogue) Serve(s *Server, c *websocket.Conn) {
 			if timing.Wall > 0 && timing.CPU >= 0 {
 				cpu = ms(timing.CPU)
 			}
-			s.Debug.Record(diagnostic.Row{Protocol: "WS", Profiled: profiled, NativeStages: timing.Trace.Milliseconds(), At: start.UnixMilli(), Status: a.Status, Bytes: len(raw), Queue: ms(queue), Backend: ms(backendTime), Wall: ms(timing.Wall), ChildWall: ms(timing.ChildWall), Dispatch: ms(max(0, timing.Wall-timing.ChildWall)), CPU: cpu, Write: ms(time.Since(writeStart)), Total: ms(time.Since(start)), Slots: s.Meter.Slots.Used(), Sessions: s.Meter.Sessions.Used()}, nil, a.Body)
+			s.Debug.Record(diagnostic.Row{Protocol: "WS", Profiled: profiled, NativeStages: timing.Trace.Milliseconds(), NativeAccounting: timing.Trace.Accounting(), At: start.UnixMilli(), Status: a.Status, Bytes: len(raw), Queue: ms(queue), Backend: ms(backendTime), Wall: ms(timing.Wall), ChildWall: ms(timing.ChildWall), Dispatch: ms(max(0, timing.Wall-timing.ChildWall)), CPU: cpu, Write: ms(time.Since(writeStart)), Total: ms(time.Since(start)), Slots: s.Meter.Slots.Used(), Sessions: s.Meter.Sessions.Used()}, nil, a.Body)
 		}
 		s.Meter.Record(a.Status, "WS", time.Since(start))
 		s.Meter.Slots.Release()

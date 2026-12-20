@@ -187,38 +187,48 @@ pub extern "C" fn anisette_client_info() -> *mut c_char {
 
 #[no_mangle]
 pub extern "C" fn anisette_headers(body: *const u8, len: usize) -> *mut c_char {
-    let out = catch_unwind(AssertUnwindSafe(|| {
-        let bytes: &[u8] = if len == 0 || body.is_null() {
-            &[]
-        } else {
-            unsafe { slice::from_raw_parts(body, len) }
-        };
-        let req: HeadersRequest = {
-            let _s = Span::new(0);
-            match serde_json::from_slice(bytes) {
-                Ok(r) => r,
-                Err(_) => return error_json("invalid request"),
-            }
-        };
-        let (id, state) = {
-            let _s = Span::new(1);
-            match req.decode() {
-                Ok(v) => v,
-                Err(_) => return error_json("invalid identifier or state"),
-            }
-        };
-        match Device::open(id.bytes(), Some(&state)) {
-            Ok(d) => match d.v3_headers() {
-                Ok(v) => {
-                    let _s = Span::new(9);
-                    v.to_string()
+    let run = || {
+        let out = catch_unwind(AssertUnwindSafe(|| {
+            let bytes: &[u8] = if len == 0 || body.is_null() {
+                &[]
+            } else {
+                unsafe { slice::from_raw_parts(body, len) }
+            };
+            let req: HeadersRequest = {
+                let _s = Span::new(0);
+                match serde_json::from_slice(bytes) {
+                    Ok(r) => r,
+                    Err(_) => return error_json("invalid request"),
                 }
+            };
+            let (id, state) = {
+                let _s = Span::new(1);
+                match req.decode() {
+                    Ok(v) => v,
+                    Err(_) => return error_json("invalid identifier or state"),
+                }
+            };
+            match Device::open(id.bytes(), Some(&state)) {
+                Ok(d) => match d.v3_headers() {
+                    Ok(v) => {
+                        let _s = Span::new(9);
+                        v.to_string()
+                    }
+                    Err(_) => error_json("state restoration or OTP generation failed"),
+                },
                 Err(_) => error_json("state restoration or OTP generation failed"),
-            },
-            Err(_) => error_json("state restoration or OTP generation failed"),
-        }
-    }));
-    cstr(out.unwrap_or_else(|_| error_json("internal error")))
+            }
+        }));
+        cstr(out.unwrap_or_else(|_| error_json("internal error")))
+    };
+    #[cfg(feature = "packed-block-metadata")]
+    {
+        anisette::guest::with_block_metadata(accounting_policy(), run)
+    }
+    #[cfg(not(feature = "packed-block-metadata"))]
+    {
+        run()
+    }
 }
 
 // Only this small holder survives the first exchange. The protocol validates the
@@ -227,13 +237,16 @@ struct Deferred<B: ProvisioningContext> {
     id: [u8; 16],
     open: fn([u8; 16]) -> Result<B, B::Error>,
     active: Option<B>,
+    packed_policy: bool,
 }
 
 impl<B: ProvisioningContext> ProvisioningContext for Deferred<B> {
     type Error = B::Error;
 
     fn start(&mut self, input: &[u8]) -> Result<Vec<u8>, Self::Error> {
-        let device = self.active.insert((self.open)(self.id)?);
+        let backend =
+            anisette::guest::with_block_metadata(self.packed_policy, || (self.open)(self.id))?;
+        let device = self.active.insert(backend);
         device.start(input)
     }
 
@@ -261,6 +274,7 @@ type WSDevice = Deferred<Device>;
 
 pub struct SessionHandle {
     inner: Session<WSDevice>,
+    packed_policy: bool,
 }
 
 #[no_mangle]
@@ -270,6 +284,7 @@ pub extern "C" fn anisette_session_new() -> *mut c_void {
     }
     Box::into_raw(Box::new(SessionHandle {
         inner: Session::<WSDevice>::new(),
+        packed_policy: accounting_policy(),
     })) as *mut c_void
 }
 
@@ -301,11 +316,13 @@ pub extern "C" fn anisette_session_step(
         } else {
             unsafe { slice::from_raw_parts(body, len) }
         };
+        let policy = handle.packed_policy;
         handle.inner.receive::<_, ()>(bytes, |id| {
             Ok(WSDevice {
                 id: id.bytes(),
                 open: |id| Device::open(id, None),
                 active: None,
+                packed_policy: policy,
             })
         })
     }));
@@ -371,6 +388,7 @@ mod lazy_tests {
                 Ok(Deferred {
                     id: id.bytes(),
                     active: None,
+                    packed_policy: false,
                     open: |_| {
                         OPENS.fetch_add(1, SeqCst);
                         LIVE.fetch_add(1, SeqCst);
@@ -409,13 +427,64 @@ mod lazy_tests {
     }
 }
 
-// ABI v1 numeric order is profile::COUNT=16. Caller owns out[16]. Existing ABI
-// and response JSON are unchanged; rebuild archive with Go profiling callers.
-/// Generates the same response plus private numeric timing metadata.
+// Profiling ABI v2: first16 words are durations; optional17th is ACTUAL
+// accounting mode, not a duration. No input/result values are returned here.
+#[cfg(feature = "packed-block-metadata-ab")]
+static PROFILE_POLICY: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+fn accounting_policy() -> bool {
+    if !cfg!(feature = "packed-block-metadata") {
+        return false;
+    }
+    #[cfg(feature = "packed-block-metadata-ab")]
+    {
+        // Non-security deterministic mixing, solely to avoid periodic sample
+        // alias. Not used for keys, OTPs, identities, authentication or fairness.
+        let mut z = PROFILE_POLICY
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+            .wrapping_add(0x9e3779b97f4a7c15);
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58476d1ce4e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d049bb133111eb);
+        z ^= z >> 31;
+        z & 1 != 0
+    }
+    #[cfg(not(feature = "packed-block-metadata-ab"))]
+    {
+        true
+    }
+}
+#[no_mangle]
+pub extern "C" fn anisette_profile_capabilities_v2() -> u32 {
+    2 | if cfg!(feature = "packed-block-metadata") {
+        0x100
+    } else {
+        0
+    } | if cfg!(feature = "packed-block-metadata-ab") {
+        0x200
+    } else {
+        0
+    }
+}
+fn profiled_call(out: *mut u64, count: usize, run: impl FnOnce() -> *mut c_char) -> *mut c_char {
+    if out.is_null() || (count != profile::COUNT && count != profile::COUNT + 1) {
+        return run();
+    }
+    anisette::guest::reset_block_metadata_mode();
+    let (reply, values) = profile::capture(run);
+    let mode = u64::from(anisette::guest::last_block_metadata_mode());
+    // SAFETY: private unsafe exports require disjoint valid count16/17 storage.
+    unsafe {
+        ptr::copy_nonoverlapping(values.as_ptr(), out, profile::COUNT);
+        if count == profile::COUNT + 1 {
+            *out.add(profile::COUNT) = mode;
+        }
+    }
+    reply
+}
+/// Generates unchanged response plus private numeric timing metadata.
 ///
 /// # Safety
-/// Non-null body must reference len readable bytes. When count is COUNT, out
-/// must reference COUNT writable u64s, disjoint from body and other live borrows.
+/// Non-null body references len readable bytes. When count is16 or17, out
+/// references count writable u64s, disjoint from body and other live borrows.
 #[no_mangle]
 pub unsafe extern "C" fn anisette_headers_profiled(
     body: *const u8,
@@ -423,21 +492,12 @@ pub unsafe extern "C" fn anisette_headers_profiled(
     out: *mut u64,
     count: usize,
 ) -> *mut c_char {
-    if out.is_null() || count != profile::COUNT {
-        return anisette_headers(body, len);
-    }
-    let (reply, values) = profile::capture(|| anisette_headers(body, len));
-    // SAFETY: caller guarantees a disjoint writable COUNT-element output region.
-    unsafe {
-        ptr::copy_nonoverlapping(values.as_ptr(), out, profile::COUNT);
-    }
-    reply
+    profiled_call(out, count, || anisette_headers(body, len))
 }
-/// Advances an existing session without changing the public response.
+/// Advances a session while reporting the ACTUAL mode of its existing VM.
 ///
 /// # Safety
-/// h must be null or a live exclusively owned session. Body and output pointers
-/// must satisfy the same bounds and disjointness as anisette_headers_profiled.
+/// h is null or live/exclusively owned. Body/output meet headers_profiled bounds.
 #[no_mangle]
 pub unsafe extern "C" fn anisette_session_step_profiled(
     h: *mut c_void,
@@ -446,15 +506,7 @@ pub unsafe extern "C" fn anisette_session_step_profiled(
     out: *mut u64,
     count: usize,
 ) -> *mut c_char {
-    if out.is_null() || count != profile::COUNT {
-        return anisette_session_step(h, body, len);
-    }
-    let (reply, values) = profile::capture(|| anisette_session_step(h, body, len));
-    // SAFETY: caller guarantees a disjoint writable COUNT-element output region.
-    unsafe {
-        ptr::copy_nonoverlapping(values.as_ptr(), out, profile::COUNT);
-    }
-    reply
+    profiled_call(out, count, || anisette_session_step(h, body, len))
 }
 #[cfg(test)]
 mod profiling_tests {
@@ -486,5 +538,33 @@ mod profiling_tests {
             )
             .is_null());
         }
+    }
+}
+
+#[cfg(test)]
+mod accounting_abi_tests {
+    use super::*;
+    #[test]
+    fn v2_keeps_legacy_buffer_and_has_no_false_mode_for_invalid_input() {
+        assert_eq!(anisette_profile_capabilities_v2() & 0xff, 2);
+        let raw = b"not-json";
+        let mut words = [77u64; profile::COUNT + 1];
+        // SAFETY: distinct input and live writable17word array; no retained pointers.
+        let p = unsafe {
+            anisette_headers_profiled(raw.as_ptr(), raw.len(), words.as_mut_ptr(), words.len())
+        };
+        assert!(!p.is_null());
+        assert_eq!(words[profile::COUNT], 0);
+        assert!(words[0] > 0);
+        anisette_free(p);
+    }
+    #[cfg(feature = "packed-block-metadata-ab")]
+    #[test]
+    fn ab_policy_does_not_alias_every_tenth_sample() {
+        let modes: Vec<_> = (0..1000).map(|_| accounting_policy()).collect();
+        let all = modes.iter().filter(|&&v| v).count();
+        let sampled = modes.iter().step_by(10).filter(|&&v| v).count();
+        assert!((350..650).contains(&all));
+        assert!((25..75).contains(&sampled));
     }
 }

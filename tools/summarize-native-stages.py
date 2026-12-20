@@ -25,7 +25,9 @@ def summarize(path, minimum):
             if not isinstance(protocol,str) or protocol not in ("POST","WS"): protocol="other"
             result = row.get("result", "other")
             if not isinstance(result,str) or result not in RESULTS: result="other"
-            g=groups[(protocol,result)];g["rows"]+=1
+            mode=row.get("native_accounting", "unknown")
+            if mode not in ("query","packed-v1"):mode="unknown"
+            g=groups[(protocol,result,mode)];g["rows"]+=1
             stages=row.get("native_stages_ms")
             if not row.get("profiled") or not isinstance(stages,dict): continue
             if any(k not in NAMES or not number(v) for k,v in stages.items()):
@@ -37,10 +39,10 @@ def summarize(path, minimum):
     def stats(values):
         s=sorted(values);return {"n":len(s),"avg_ms":sum(s)/len(s),"p95_ms":s[(95*len(s)-1)//100]}
     output=[]
-    for (protocol,result),g in sorted(groups.items()):
+    for (protocol,result,mode),g in sorted(groups.items()):
         stage_stats={k:stats(v) for k,v in g["stages"].items()}
         ranked=sorted((k for k,v in stage_stats.items() if k!="native_total" and v["avg_ms"]>0),key=lambda k:stage_stats[k]["avg_ms"],reverse=True)
-        output.append({"protocol":protocol,"result":result,"metadata_rows":g["rows"],"native_traced_rows":g["traced"],"enough_samples_for_review":g["traced"]>=minimum,"stage_stats":stage_stats,"ranked_non_total_stages":ranked,"boundary_stats":{k:stats(v) for k,v in g["totals"].items()}})
+        output.append({"protocol":protocol,"result":result,"native_accounting":mode,"metadata_rows":g["rows"],"native_traced_rows":g["traced"],"enough_samples_for_review":g["traced"]>=minimum,"stage_stats":stage_stats,"ranked_non_total_stages":ranked,"boundary_stats":{k:stats(v) for k,v in g["totals"].items()}})
     return {"groups":output,"invalid_rows":invalid,"notes":["Sampled completed operations, not total QPS or success ratio.","Stage walls can nest; do not sum them or label remaining time a lock wait.","Thread CPU is per calling thread, not whole-process CPU.","POST and WS results/stages are separate; rank is not proof a stage can be removed."]}
 if __name__ == "__main__":
     p=argparse.ArgumentParser();p.add_argument("timings_jsonl");p.add_argument("--min-samples",type=int,default=20);args=p.parse_args()

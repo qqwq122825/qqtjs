@@ -31,6 +31,7 @@ version = "0.2.1"
 dependencies = [
  "base64",
  "data-encoding",
+ "libc",
  "plist",
  "reqwest",
  "serde",

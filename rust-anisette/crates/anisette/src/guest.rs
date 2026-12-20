@@ -2,11 +2,42 @@
 pub mod commands;
 pub mod files;
 use crate::memory::{Heap, MemoryError};
-use std::{collections::BTreeMap, fmt, sync::Arc, time::Instant};
+use std::{cell::Cell, collections::BTreeMap, fmt, sync::Arc, time::Instant};
 use unicorn_engine::{
-    TranslationBlock, Unicorn, uc_error,
+    Unicorn, uc_error,
     unicorn_const::{Arch, Mode, Prot},
 };
+
+use unicorn_engine::TranslationBlock;
+
+thread_local! {
+    static BLOCK_METADATA_REQUESTED: Cell<bool> = const { Cell::new(true) };
+    static LAST_BLOCK_METADATA_MODE: Cell<u8> = const { Cell::new(0) };
+}
+/// Runs a synchronous call with a server-selected accounting policy. Both
+/// policies retain the same instruction and wall-time limits; no guest input.
+pub fn with_block_metadata<T>(enabled: bool, run: impl FnOnce() -> T) -> T {
+    struct Restore(bool);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            BLOCK_METADATA_REQUESTED.with(|v| v.set(self.0));
+        }
+    }
+    let previous = BLOCK_METADATA_REQUESTED.with(|v| v.replace(enabled));
+    let restore = Restore(previous);
+    let value = run();
+    drop(restore);
+    value
+}
+/// Clears numeric per-thread provenance before a diagnostic call.
+pub fn reset_block_metadata_mode() {
+    LAST_BLOCK_METADATA_MODE.with(|v| v.set(0));
+}
+/// 0=no invoke, 1=upstream query accounting, 2=packed exact-TB accounting.
+#[must_use]
+pub fn last_block_metadata_mode() -> u8 {
+    LAST_BLOCK_METADATA_MODE.with(Cell::get)
+}
 
 pub const HEAP_SIZE: u64 = 0x1000000;
 const TIMEOUT_US: u64 = 5_000_000;
@@ -103,6 +134,8 @@ pub struct State<G: Guest> {
     pub os: G,
     pub heap: Heap,
     status: Status<G::Error>,
+    #[cfg(feature = "packed-block-metadata")]
+    packed_metadata: bool,
 }
 
 enum Status<E> {
@@ -144,12 +177,20 @@ impl<G: Guest> State<G> {
 /// # Errors
 /// Returns the initialization or memory mapping error.
 pub fn cpu<G: Guest>(os: G, regions: &[(u64, u64)]) -> Result<Cpu<'static, G>, G::Error> {
+    #[cfg(feature = "packed-block-metadata")]
+    let packed = BLOCK_METADATA_REQUESTED.with(Cell::get);
     let state = State {
         os,
         heap: Heap::new(G::HEAP, HEAP_SIZE)?,
         status: Status::Ready,
+        #[cfg(feature = "packed-block-metadata")]
+        packed_metadata: packed,
     };
     let mut cpu = Unicorn::new_with_data(G::CPU.0, G::CPU.1, state)?;
+    #[cfg(feature = "packed-block-metadata")]
+    if packed {
+        enable_packed_block_metadata(&mut cpu)?;
+    }
     cpu.mem_map(G::RETURN, 4096, Prot::READ | Prot::EXEC)?;
     cpu.mem_map(G::HEAP, HEAP_SIZE, Prot::READ | Prot::WRITE)?;
     for &(address, size) in regions {
@@ -170,23 +211,51 @@ fn hook<G: Guest>(
     }
 }
 
+// Private dependency extension, enabled only in a separately built candidate.
+// The strong versioned symbol rejects an accidentally linked upstream archive.
+#[cfg(feature = "packed-block-metadata")]
+unsafe extern "C" {
+    fn qqtjs_uc_enable_block_metadata_v1(uc: *mut unicorn_engine::uc_engine) -> uc_error;
+}
+#[cfg(feature = "packed-block-metadata")]
+fn enable_packed_block_metadata<G: Guest>(cpu: &mut Cpu<'_, G>) -> Result<(), uc_error> {
+    // SAFETY: get_handle is live and exclusively held here immediately after
+    // uc_open. The extension rejects every call after engine initialization.
+    let rc = unsafe { qqtjs_uc_enable_block_metadata_v1(cpu.get_handle()) };
+    rc.into()
+}
+
 fn charge_block<G: Guest>(cpu: &mut Cpu<'_, G>, pc: u64, size: u32) -> Result<(), G::Error> {
     let remaining = match cpu.get_data().status {
         Status::Running(0) => return Err(G::BUDGET_ERROR.into()),
         Status::Running(n) => n,
         _ => return Ok(()),
     };
-    // The hook reports bytes. Use Unicorn's instruction count for the translated block.
-    let mut block = TranslationBlock {
-        pc: 0,
-        icount: 0,
-        size: 0,
+    #[cfg(feature = "packed-block-metadata")]
+    let packed = cpu.get_data().packed_metadata;
+    #[cfg(not(feature = "packed-block-metadata"))]
+    let packed = false;
+    let instructions = if packed {
+        // Metadata of this actual generated block, never a PC/size memoization.
+        let bytes = size & 0xffff;
+        let count = size >> 16;
+        if bytes == 0 || count == 0 {
+            return Err("inconsistent guest translation block".into());
+        }
+        count as usize
+    } else {
+        let mut block = TranslationBlock {
+            pc: 0,
+            icount: 0,
+            size: 0,
+        };
+        cpu.ctl_request_cache(pc, Some(&mut block))?;
+        if block.pc != pc || u32::from(block.size) != size || block.icount == 0 {
+            return Err("inconsistent guest translation block".into());
+        }
+        usize::from(block.icount)
     };
-    cpu.ctl_request_cache(pc, Some(&mut block))?;
-    if block.pc != pc || u32::from(block.size) != size || block.icount == 0 {
-        return Err("inconsistent guest translation block".into());
-    }
-    if let Some(left) = remaining.checked_sub(usize::from(block.icount)) {
+    if let Some(left) = remaining.checked_sub(instructions) {
         cpu.get_data_mut().status = Status::Running(left);
     } else {
         cpu.get_data_mut().status = Status::Tail(remaining);
@@ -254,6 +323,11 @@ pub fn invoke<G: Guest>(
     stop: Stop,
 ) -> Result<u64, G::Error> {
     cpu.get_data().ensure_usable()?;
+    #[cfg(feature = "packed-block-metadata")]
+    let mode = if cpu.get_data().packed_metadata { 2 } else { 1 };
+    #[cfg(not(feature = "packed-block-metadata"))]
+    let mode = 1;
+    LAST_BLOCK_METADATA_MODE.with(|v| v.set(mode));
     if args.len() > G::ARGS.len() {
         return Err("too many arguments".into());
     }
@@ -378,3 +452,7 @@ pub fn syscall<G: Guest>(
         }
     }
 }
+
+// Diagnostic-only synthetic benchmark; never linked into the service.
+#[cfg(test)]
+mod budget_bench;

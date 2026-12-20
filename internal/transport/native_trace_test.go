@@ -20,6 +20,7 @@ type nativeTraceFixture struct{}
 func (nativeTraceFixture) HTTP(ctx context.Context, _ string, _ []byte) Reply {
 	tr := &profiling.Trace{}
 	tr.NS[7] = 1000000
+	tr.Mode = 2
 	c := monitor.ComputeTime{Wall: 2 * time.Millisecond, ChildWall: time.Millisecond, CPU: time.Millisecond}
 	if profiling.Enabled(ctx) {
 		c.Trace = tr
@@ -32,6 +33,7 @@ func (nativeTraceFixture) Open(context.Context) (Session, int) {
 		n++
 		tr := &profiling.Trace{}
 		tr.NS[10] = 1000000
+		tr.Mode = 1
 		c := monitor.ComputeTime{Wall: 2 * time.Millisecond, ChildWall: time.Millisecond, CPU: time.Millisecond}
 		if profiling.Enabled(ctx) {
 			c.Trace = tr
@@ -94,10 +96,10 @@ func TestNativeTracePostAndWSProtocol(t *testing.T) {
 		if json.Unmarshal([]byte(line), &row) != nil {
 			t.Fatal("JSON")
 		}
-		if row.Profiled && row.Protocol == "POST" && row.NativeStages["header_operation"] == 1 {
+		if row.Profiled && row.Protocol == "POST" && row.NativeStages["header_operation"] == 1 && row.NativeAccounting == "packed-v1" {
 			post = true
 		}
-		if row.Profiled && row.Protocol == "WS" && row.NativeStages["ws_start"] == 1 && row.Result == "ProvisioningSuccess" {
+		if row.Profiled && row.Protocol == "WS" && row.NativeStages["ws_start"] == 1 && row.NativeAccounting == "query" && row.Result == "ProvisioningSuccess" {
 			ws = true
 		}
 	}

@@ -13,6 +13,7 @@ type profileEngine struct{ fakeEngine }
 func (*profileEngine) HeadersProfiled(b []byte) ([]byte, Timing, error) {
 	tr := &profiling.Trace{}
 	tr.NS[7] = 123
+	tr.Mode = 2
 	return b, Timing{WallNS: 200, CPUNS: 100, Trace: tr}, nil
 }
 func (*profileEngine) Open() (Session, error) { return &profileSession{}, nil }
@@ -40,7 +41,7 @@ func TestPrivateNativeTraceWire(t *testing.T) {
 	}
 	q.Profile = true
 	r, e = exchange(c, q, time.Second)
-	if e != nil || string(r.Data) != "unchanged-body" || r.Timing.Trace.NS[7] != 123 {
+	if e != nil || string(r.Data) != "unchanged-body" || r.Timing.Trace.NS[7] != 123 || r.Timing.Trace.Mode != 2 {
 		t.Fatal(r, e)
 	}
 	_, e = exchange(c, request{Op: opOpen, Session: 1}, time.Second)
