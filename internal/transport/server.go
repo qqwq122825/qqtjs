@@ -24,6 +24,9 @@ import (
 )
 
 type Config struct {
+	WSVMs                                               int
+	VM                                                  monitor.VMBudget
+	WSVMIdle, WSStartTimeout                            time.Duration
 	Listen                                              string
 	Slots, Sessions, Connections, Body, Message, Memory int
 	Timeout, Idle, Lifetime                             time.Duration
@@ -46,6 +49,14 @@ func FlagsAt(edge bool, listen string) *Config {
 		addr, name, slots, mem, timeout = "127.0.0.1:8090", "max-inflight", 0, 768, 6*time.Second
 		sessions = 0
 	}
+	if !edge {
+		flag.IntVar(&c.WSVMs, "ws-vms", 1, "resident WebSocket VM cap (0 disables starts)")
+		flag.IntVar(&c.VM.Total, "vm-budget-mib", 0, "native VM envelope after non-VM headroom, MiB")
+		flag.IntVar(&c.VM.Post, "vm-post-mib", 0, "measured peak MiB per POST plus margin")
+		flag.IntVar(&c.VM.WS, "vm-ws-mib", 0, "measured peak MiB per WS VM plus margin")
+		flag.DurationVar(&c.WSVMIdle, "ws-vm-idle", 0, "shorter idle time while a WS owns a VM (0 inherits -idle)")
+		flag.DurationVar(&c.WSStartTimeout, "ws-start-timeout", 0, "boot + start deadline (0 inherits -timeout)")
+	}
 	if listen != "" {
 		addr = listen
 	}
@@ -62,16 +73,29 @@ func FlagsAt(edge bool, listen string) *Config {
 	flag.DurationVar(&c.QueueWait, "queue-wait", 3*time.Second, "bounded wait for a compute slot before 429 (0 = reject immediately)")
 	return &c
 }
+func (c Config) Limits() monitor.Limits {
+	return monitor.Limits{WSVMs: c.WSVMs, VM: c.VM, Slots: c.Slots, Sessions: c.Sessions, QueueWait: c.QueueWait}
+}
+
 func (c Config) Validate(edge bool) error {
 	low, high := 1, 128
 	if edge {
 		low, high = 0, 2048
 	}
-	if c.Slots < low || c.Slots > high || c.Connections < 1 || c.Sessions < low || c.Sessions > 1024 || c.Connections < c.Sessions || c.Connections > 8192 ||
+	if c.Slots < low || c.Slots > high || c.Connections < 1 || c.Sessions < low || c.Sessions > c.SessionCeiling() || c.Connections < c.Sessions || c.Connections > 32768 ||
 		c.Message < 65536 || c.Message > 262144 || c.Body < 1024 || c.Body > 256<<10 || c.Memory < 128 || c.Memory > 1400 ||
 		c.Timeout < 10*time.Millisecond || c.Timeout > 10*time.Second || c.Idle < time.Second || c.Idle > 120*time.Second ||
 		c.Lifetime < c.Idle || c.Lifetime > 15*time.Minute || c.QueueWait < 0 || c.QueueWait > 60*time.Second {
 		return errors.New("server parameter out of bounds; see README.md")
+	}
+	if !edge {
+		if c.WSVMIdle < 0 || c.WSVMIdle > c.Idle || c.WSVMIdle > 0 && c.WSVMIdle < time.Second ||
+			c.WSStartTimeout < 0 || c.WSStartTimeout > 10*time.Second || c.WSStartTimeout > 0 && c.WSStartTimeout < c.Timeout {
+			return errors.New("ws-vm-idle must be 0 or 1s..idle; ws-start-timeout must be 0 or timeout..10s")
+		}
+		if err := c.ValidateVM(); err != nil {
+			return err
+		}
 	}
 	// Without an application gate, TCP socket count bounds simultaneous inputs.
 	calls, sessions := c.Slots, c.Sessions
@@ -87,10 +111,35 @@ func (c Config) Validate(edge bool) error {
 	return nil
 }
 
+func (c Config) SessionCeiling() int {
+	if c.VM.Total == 0 {
+		return 1024
+	}
+	return monitor.MaxWS
+}
+
+func (c Config) ValidateVM() error {
+	ceiling := c.VM.Ceiling(c.Slots)
+	if ceiling < 0 {
+		return errors.New("VM 预算参数不完整，或不足以预留全部 POST 槽位")
+	}
+	if c.WSVMs < 0 || c.WSVMs > monitor.MaxWS {
+		return errors.New("WS 驻留 VM 上限必须是 0–8192 的整数")
+	}
+	if c.VM.Total == 0 && c.WSVMs > 1 {
+		return errors.New("未配置 VM 预算和单台成本，WS 驻留上限只能设为 0 或 1")
+	}
+	if c.WSVMs > ceiling {
+		return fmt.Errorf("超出 VM 预算：预留 %d 个 POST 槽位后，WS 驻留上限最多为 %d", c.Slots, ceiling)
+	}
+	return nil
+}
+
 type Reply struct {
-	Status int
-	Body   []byte
-	End    bool
+	Compute monitor.ComputeTime `json:"-"`
+	Status  int
+	Body    []byte
+	End     bool
 }
 
 func Fail(code int, reason string) Reply {
@@ -134,10 +183,7 @@ type Server struct {
 }
 
 func New(c Config, b Backend) *Server {
-	m := &monitor.Meter{}
-	m.Slots.Limit = int64(c.Slots)
-	m.Connections.Limit = int64(c.Connections)
-	m.Sessions.Limit = int64(c.Sessions)
+	m := monitor.NewMeter(c.Limits(), c.Connections)
 	drain, cancel := context.WithCancel(context.Background())
 	return &Server{Config: c, Backend: b, Meter: m, drain: drain, closeSessions: cancel}
 }
@@ -171,43 +217,26 @@ func (s *Server) Mux(guard ...func(http.HandlerFunc) http.HandlerFunc) *http.Ser
 	return m
 }
 
-// takeSlot takes a compute slot, waiting up to QueueWait when none is free.
-// QueueWait == 0 keeps the old immediate-reject behavior.
-func (s *Server) takeSlot(ctx context.Context) bool {
-	if s.Meter.Slots.Take() {
-		return true
-	}
-	if s.QueueWait <= 0 {
-		return false
-	}
-	deadline := time.Now().Add(s.QueueWait)
+// A queued call keeps its original deadline, but retries against the live
+// slot ceiling. Lowering the ceiling does not interrupt running calls.
+func (s *Server) waitSlot(ctx context.Context, deadline time.Time) bool {
 	backoff := 200 * time.Microsecond
+	timer := time.NewTimer(min(time.Until(deadline), backoff))
+	defer timer.Stop()
 	for {
-		if !time.Now().Before(deadline) || ctx.Err() != nil {
+		select {
+		case <-ctx.Done():
 			return false
+		case <-timer.C:
 		}
-		if s.Stopping() {
+		if ctx.Err() != nil || s.Stopping() || !time.Now().Before(deadline) {
 			return false
 		}
 		if s.Meter.Slots.Take() {
 			return true
 		}
-		d := backoff
-		if rem := time.Until(deadline); rem < d {
-			d = rem
-		}
-		if d > 0 {
-			t := time.NewTimer(d)
-			select {
-			case <-ctx.Done():
-				t.Stop()
-				return false
-			case <-t.C:
-			}
-		}
-		if backoff < 2*time.Millisecond {
-			backoff *= 2
-		}
+		backoff = min(backoff*2, 3*time.Millisecond)
+		timer.Reset(min(time.Until(deadline), backoff))
 	}
 }
 
@@ -224,14 +253,28 @@ func (s *Server) httpCall(w http.ResponseWriter, r *http.Request) {
 		respond(Fail(503, "draining"))
 		return
 	}
-	if !s.takeSlot(r.Context()) {
-		s.Meter.Local429.Add(1)
-		respond(Fail(429, "busy"))
-		return
+	rc := http.NewResponseController(w)
+	var queued time.Duration
+	if !s.Meter.Slots.Take() {
+		waitStart := time.Now()
+		wait := s.Meter.Limits().QueueWait
+		if wait > 0 {
+			// Only queued requests need an extension to the HTTP server timeouts.
+			_ = rc.SetReadDeadline(start.Add(wait + s.Timeout))
+			_ = rc.SetWriteDeadline(start.Add(wait + 2*s.Timeout + time.Second))
+		}
+		if wait == 0 || !s.waitSlot(r.Context(), start.Add(wait)) {
+			s.Meter.Local429.Add(1)
+			s.Meter.SlotRejected()
+			respond(Fail(429, "busy"))
+			return
+		}
+		queued = time.Since(waitStart)
+		_ = rc.SetWriteDeadline(time.Now().Add(2*s.Timeout + time.Second))
 	}
 	defer s.Meter.Slots.Release()
-	deadline := start.Add(s.Timeout)
-	_ = http.NewResponseController(w).SetReadDeadline(deadline)
+	deadline := time.Now().Add(s.Timeout)
+	_ = rc.SetReadDeadline(deadline)
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, int64(s.Body)))
 	if err != nil {
 		var tooBig *http.MaxBytesError
@@ -248,7 +291,20 @@ func (s *Server) httpCall(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithDeadline(r.Context(), deadline)
 	defer cancel()
-	a := s.Backend.HTTP(ctx, r.Method, body)
+	var a Reply
+	if r.Method == http.MethodPost && (s.Meter.Single || s.VM.Total > 0) {
+		if !s.Meter.BeginPost() {
+			s.Meter.Local429.Add(1)
+			respond(Fail(429, "vm_budget"))
+			return
+		}
+		func() {
+			defer s.Meter.EndPost()
+			a = s.Backend.HTTP(ctx, r.Method, body)
+		}()
+	} else {
+		a = s.Backend.HTTP(ctx, r.Method, body)
+	}
 	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 		a = Fail(504, "timeout")
 	}
@@ -256,6 +312,9 @@ func (s *Server) httpCall(w http.ResponseWriter, r *http.Request) {
 		s.Meter.Peer429.Add(1)
 	}
 	respond(a)
+	if r.Method == http.MethodPost && a.Status == http.StatusOK && a.Compute.Wall > 0 {
+		s.Meter.RecordPost(a.Compute, queued, time.Since(start))
+	}
 }
 func (s *Server) ws(w http.ResponseWriter, r *http.Request) {
 	if !websocket.IsWebSocketUpgrade(r) {
@@ -267,6 +326,7 @@ func (s *Server) ws(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !s.Meter.Sessions.Take() {
+		s.Meter.SessionRejected()
 		s.Meter.Local429.Add(1)
 		send(w, Fail(429, "sessions_full"))
 		return
@@ -327,8 +387,11 @@ func CloseStatus(code int) int {
 
 // Dialogue serializes local exchanges. It is not used by the gateway.
 type Dialogue struct {
-	Hello []byte
-	Next  func(context.Context, []byte) Reply
+	// Optional one-step overrides set by the backend, not inferred from wire data.
+	StepTimeout time.Duration
+	PendingVM   bool
+	Hello       []byte
+	Next        func(context.Context, []byte) Reply
 }
 
 func (d *Dialogue) Close() { d.Next = nil; d.Hello = nil }
@@ -342,11 +405,18 @@ func (d *Dialogue) Serve(s *Server, c *websocket.Conn) {
 		return
 	}
 	for {
-		_ = c.SetReadDeadline(earlier(time.Now().Add(s.Idle), end))
+		idle := s.Idle
+		if d.PendingVM && s.WSVMIdle > 0 {
+			idle = min(idle, s.WSVMIdle)
+		}
+		_ = c.SetReadDeadline(earlier(time.Now().Add(idle), end))
 		typ, raw, err := c.ReadMessage()
 		if err != nil {
 			var ne net.Error
 			if errors.As(err, &ne) && ne.Timeout() {
+				if d.PendingVM {
+					s.Meter.IdleExpired()
+				}
 				CloseWS(c, 1008, "session expired")
 			}
 			return
@@ -361,20 +431,23 @@ func (d *Dialogue) Serve(s *Server, c *websocket.Conn) {
 			CloseWS(c, 1001, "draining")
 			return
 		}
-		{
-			wctx, wcancel := context.WithDeadline(context.Background(), earlier(time.Now().Add(s.QueueWait), end))
-			ok := s.takeSlot(wctx)
-			wcancel()
-			if !ok {
+		if !s.Meter.Slots.Take() {
+			wait := s.Meter.Limits().QueueWait
+			if wait == 0 || !s.waitSlot(s.drain, earlier(start.Add(wait), end)) {
 				s.Meter.Local429.Add(1)
+				s.Meter.SlotRejected()
 				CloseFor(c, 429)
 				s.Meter.Record(429, "WS", time.Since(start))
 				return
 			}
 		}
-		ctx, cancel := context.WithDeadline(context.Background(), earlier(start.Add(s.Timeout), end))
+		timeout := s.Timeout
+		if d.StepTimeout > 0 {
+			timeout = d.StepTimeout
+		}
+		ctx, cancel := context.WithDeadline(context.Background(), earlier(time.Now().Add(timeout), end))
 		a := d.Next(ctx, raw)
-		if ctx.Err() != nil {
+		if ctx.Err() != nil && a.Status != 429 {
 			a = Fail(504, "timeout")
 		}
 		cancel()
@@ -460,7 +533,8 @@ func (s *Server) Run(mux http.Handler, fetch func(context.Context) *monitor.Node
 		}
 		close(done)
 	}()
-	log.Printf("listening on %s slots=%d sessions=%d", ln.Addr(), s.Slots, s.Sessions)
+	l := s.Meter.Limits()
+	log.Printf("listening on %s slots=%d sessions=%d queue-wait=%s ws-vms=%d vm-budget-mib=%d", ln.Addr(), l.Slots, l.Sessions, l.QueueWait, l.WSVMs, l.VM.Total)
 	if e = srv.Serve(limited{ln, &s.Meter.Connections}); e != nil && e != http.ErrServerClosed {
 		log.Fatal(e)
 	}

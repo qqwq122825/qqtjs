@@ -27,6 +27,7 @@ const cookie = "reception_admin"
 const life = 8 * time.Hour
 
 type Access struct {
+	stateDir  string
 	policy    policy
 	digest    [32]byte
 	key       [32]byte
@@ -56,6 +57,7 @@ func New() *Access {
 	if dir == "" {
 		dir = ".run"
 	}
+	a.stateDir = dir
 	a.policy.load(filepath.Join(dir, "ip-policy.json"))
 	return a
 }

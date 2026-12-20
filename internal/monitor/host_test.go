@@ -14,18 +14,18 @@ func TestHostUsage(t *testing.T) {
 	s.CPU = 100
 	s.HostCPU = 72
 	s.MemoryPct = 91
-	s.measure(false)
+	s.measure()
 	if s.ServiceCPU != 25 || s.Pressure != 91 || s.Reason != "memory" {
 		t.Fatal(s)
 	}
 	s.MemoryPct = 30
-	s.measure(false)
+	s.measure()
 	if s.Pressure != 72 || s.Reason != "host" {
 		t.Fatal(s)
 	}
 	s.HostCPU = -1
 	s.MemoryPct = -1
-	s.measure(false)
+	s.measure()
 	if s.Pressure != 25 || s.Reason != "cpu" {
 		t.Fatal(s)
 	}

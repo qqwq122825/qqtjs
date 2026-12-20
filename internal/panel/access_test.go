@@ -51,10 +51,13 @@ func TestPanel(t *testing.T) {
 		t.Fatal("cookie flags")
 	}
 	html := request("GET", "/panel", "", cookie, localAddr).Body.String()
-	for _, id := range []string{"pressure", "triage", "recentEvents", "issueCount", "benchImport"} {
+	for _, id := range []string{"hostCPU", "hostMemory", "cpuLine", "memLine", "triage", "recentEvents", "issueCount", "benchImport", "settingsButton", "settingsDialog", "displayBox", "showPost", "postLast", "postCPU", "postP95", "postRows"} {
 		if !strings.Contains(html, `id="`+id+`"`) {
 			t.Fatal("missing panel element", id)
 		}
+	}
+	if strings.Contains(html, `id="pressure"`) || strings.Contains(html, `id="decision"`) {
+		t.Fatal("the host panel must not render a composite dial or admission advice")
 	}
 	if request("GET", "/api/stats", "", cookie, localAddr).Code != 200 {
 		t.Fatal("access")

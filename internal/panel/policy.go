@@ -90,26 +90,32 @@ func (p *policy) load(path string) {
 func (p *policy) save(c *compiled) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	dir := filepath.Dir(p.path)
+	if err := saveJSON(p.path, c.rules); err != nil {
+		return err
+	}
+	p.current.Store(c)
+	return nil
+}
+
+// Write a private file in the same directory, then atomically replace the old one.
+func saveJSON(path string, value any) error {
+	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return err
 	}
-	f, err := os.CreateTemp(dir, ".ip-policy-*")
+	f, err := os.CreateTemp(dir, "."+filepath.Base(path)+"-*")
 	if err != nil {
 		return err
 	}
 	defer os.Remove(f.Name())
-	if err = json.NewEncoder(f).Encode(c.rules); err == nil {
+	if err = json.NewEncoder(f).Encode(value); err == nil {
 		err = f.Sync()
 	}
 	if e := f.Close(); err == nil {
 		err = e
 	}
 	if err == nil {
-		err = os.Rename(f.Name(), p.path)
-	}
-	if err == nil {
-		p.current.Store(c)
+		err = os.Rename(f.Name(), path)
 	}
 	return err
 }

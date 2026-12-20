@@ -2,7 +2,7 @@
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>接待压力 · 实时监测</title>
+<title>服务器负载 · 实时监测</title>
 <style>
 :root{color-scheme:dark;--bg:#0b1119;--card:#121d29;--line:#253444;--mint:#56e0b7;--sky:#81b7ff;--text:#eef4fc;--quiet:#99abc2;--alarm:#ff926d}
 *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:14px/1.5 system-ui,sans-serif;font-variant-numeric:tabular-nums}
@@ -26,25 +26,23 @@ main{max-width:930px;padding:28px 0}
 header h1{font-size:20px;display:flex;align-items:center;gap:12px}
 button,summary{font:inherit;cursor:pointer;color:var(--quiet)}button{border:1px solid var(--line);background:transparent;border-radius:10px;padding:7px 16px}button:hover,summary:hover{color:var(--text)}
 details{margin-top:16px}summary{padding:14px 4px;border-bottom:1px solid var(--line)}
-#hero{--tone:#59dfb2;background:radial-gradient(ellipse at 50% 18%,#193143 0%,#111c29 65%);text-align:center;padding:20px 16px;margin:18px 0 4px;border-radius:24px}
-#hero[data-level=amber]{--tone:#ffca65}#hero[data-level=red]{--tone:#ff886b}#hero[data-level=unknown]{--tone:#acbac7}
-.dial{width:min(213px,53vw);aspect-ratio:1;position:relative;margin:10px auto 14px;display:grid;place-items:center}
-.dial svg{position:absolute;margin:0;height:100%;width:100%;transform:rotate(-90deg)}
-#arc{transition:stroke-dashoffset .45s,stroke .35s}
-#pressure{color:var(--tone);font-size:clamp(54px,12vw,78px);font-weight:680;line-height:1.2;letter-spacing:-.05em}
-#pressure small{font-size:.45em;color:inherit;letter-spacing:0}
-#decision{color:var(--tone);font-size:23px;font-weight:620;margin-bottom:6px}#note{font-size:15px;min-height:24px}
-.key{display:flex;flex-wrap:wrap;justify-content:center;gap:10px 23px;margin-top:24px;font-size:13px;color:#afc0d3}
-.key b{font-size:18px}#at{color:var(--quiet)}
+#at{color:var(--quiet)}
 .grid{grid-template-columns:repeat(auto-fit,minmax(200px,1fr))}.value{font-size:22px}header .bar{gap:15px}
-
-#vitals{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;margin-top:14px}
-#vitals article{padding:16px 19px}#vitals .value{font-size:clamp(22px,3.6vw,34px);line-height:1.55}
-#vitals small{display:block}#vitals .track{background:#263746;border-radius:6px;height:5px;margin:8px 0 12px;overflow:hidden}
-.track i{display:block;height:100%;width:0;background:var(--mint);border-radius:5px;transition:width .4s}
-.track i.amber{background:#efbd61}.track i.red{background:var(--alarm)}
-#vitals h2{font-size:14px;color:#c0cfe1}
-@media(max-width:610px){#vitals{grid-template-columns:1fr 1fr;gap:8px}#vitals article{padding:12px}#vitals article:last-child{grid-column:1/-1}#vitals small{font-size:12px}#hero{margin-top:12px}.key{gap:7px;font-size:12px}main{padding:14px 0}}
+#vitals{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;margin-top:20px}
+#vitals article{--ink:var(--mint);background:linear-gradient(145deg,#132931,#111b27 75%);padding:22px 24px 18px}
+#vitals article+article{--ink:var(--sky);background:linear-gradient(145deg,#192b43,#111b27 75%)}
+#vitals h2{font-size:16px;color:#e0e9f4;display:flex;align-items:center;gap:9px}
+#vitals h2:before{content:"";background:var(--ink);width:9px;height:9px;border-radius:3px}
+.reading{font-size:clamp(32px,8vw,60px);font-weight:620;line-height:1.35;letter-spacing:-.035em}
+#vitals svg{height:74px;margin:15px 0 7px;background:repeating-linear-gradient(to bottom,#83a5c51c 0 1px,transparent 1px 33.33%);border-bottom:1px solid #83a5c51c;overflow:visible}
+#vitals path{stroke:var(--ink);stroke-width:2.25;vector-effect:non-scaling-stroke;fill:none;stroke-linejoin:round;stroke-linecap:round}
+#vitals small{display:block;color:#b3c3d7}
+#vitals .bar{font-size:12px;color:var(--quiet)}
+@media(max-width:610px){
+ main{padding:14px 0}header h1{font-size:17px;gap:6px}header .bar{gap:8px}header button{padding:5px 10px}
+ #vitals{gap:8px;margin-top:14px}#vitals article{padding:13px 11px}#vitals small{font-size:12px}
+ #vitals svg{height:54px}#vitals h2{font-size:14px;gap:6px}
+}
 #triage{border-left:3px solid var(--mint)}
 #triage[data-state=issue]{border-left-color:var(--alarm)}
 #triage[data-state=idle]{border-left-color:var(--quiet)}
@@ -63,38 +61,119 @@ textarea{width:100%;resize:vertical;display:block;margin:12px 0;background:var(-
 #benchHelp{margin-top:10px}
 [data-offline=true] #liveDetails{display:none}
 @media(max-width:610px){#recentNumbers{grid-template-columns:repeat(3,1fr)}#triage p{font-size:13px}#triage .bar{gap:6px}}
-#accessBox{margin:12px 0 0;border:1px solid var(--line);background:var(--card);border-radius:14px;padding:0 18px}
-#accessBox summary{color:var(--text);border:0}
+#accessBox,#limitsBox{margin:12px 0 0;border:1px solid var(--line);background:var(--card);border-radius:14px;padding:0 18px}
+#accessBox summary,#limitsBox summary{color:var(--text);border:0}
 #accessMode{float:right;font-size:13px;color:var(--mint)}
-#accessBox fieldset{border:0;padding:0;margin:0 0 14px}
+#accessBox fieldset,#limitsBox fieldset{border:0;padding:0;margin:0 0 14px}
 #accessBox label{cursor:pointer;display:inline-flex;align-items:center;gap:5px}
 #accessBox input{accent-color:var(--mint)}
-#saveAccess{background:var(--mint);color:#082921;font-weight:600}
-#accessBox button:disabled{opacity:.45;cursor:default}
+#saveAccess,#saveLimits{background:var(--mint);color:#082921;font-weight:600}
+#accessBox button:disabled,#limitsBox button:disabled{opacity:.45;cursor:default}
 #policyResult{margin-top:12px;white-space:pre-line}
-#accessBox p{margin:9px 0}
+#accessBox p,#limitsBox p{margin:9px 0}
 #recentNumbers{grid-template-columns:repeat(7,minmax(0,1fr))}
-@media(max-width:690px){#recentNumbers{grid-template-columns:repeat(3,minmax(0,1fr))}#accessBox{padding:0 12px}}
+@media(max-width:690px){#recentNumbers{grid-template-columns:repeat(3,minmax(0,1fr))}#accessBox,#limitsBox{padding:0 12px}}
+#limitsSummary{float:right;font-size:13px;color:var(--mint)}
+#limitFields{min-width:0}
+.limitInputs{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;margin:4px 0 14px}
+.limitInputs label{display:grid;gap:6px}
+.limitInputs input{font:600 18px system-ui;width:100%;min-width:0;border-radius:8px;border:1px solid #415266;background:var(--bg);color:var(--text);padding:9px 12px}
+.limitInputs input:focus{outline:2px solid var(--mint);outline-offset:1px}
+#limitsBox .bar{justify-content:flex-start;margin-top:16px}
+#limitsResult:empty{display:none}
+.autoRow{display:flex;align-items:center;gap:12px;justify-content:space-between;background:#102536;border:1px solid #25465b;border-radius:11px;padding:13px 14px;margin:0 0 16px}
+.autoRow strong{display:block;color:var(--text);font-size:14px;margin-bottom:3px}
+.autoRow small{display:block;overflow-wrap:anywhere}
+#autoLimits{display:inline-flex;align-items:center;justify-content:center;gap:7px;flex-shrink:0;color:#071d22;font-weight:650;background:var(--sky);border-color:transparent;padding:9px 14px}
+#autoLimits:hover{background:#9fd6ff}
+#autoLimits svg{width:18px;height:18px}
+#autoLimits:focus-visible{outline:2px solid var(--text);outline-offset:3px}
+#vmBudget{color:#bacee6}
+@media(max-width:610px){.autoRow{display:grid;grid-template-columns:minmax(0,1fr);padding:12px}#autoLimits{width:100%}}
+@media(max-width:610px){.limitInputs{grid-template-columns:1fr;gap:12px}#limitsSummary{float:none;display:block;margin-top:5px}}
+/* Header controls and the single settings dialog. */
+#settingsButton{display:inline-flex;align-items:center;gap:6px;padding:7px 12px;color:#d7e6f6}
+#settingsButton svg,#closeSettings svg{width:17px;height:17px;margin:0}
+#settingsButton:hover,#closeSettings:hover{background:#1b3042;border-color:#456078}
+#settingsDialog{width:min(680px,95vw);max-height:90vh;max-height:90dvh;border:1px solid #304659;border-radius:20px;background:#0e1823;color:var(--text);padding:0 20px 20px;box-shadow:0 25px 90px #02080e99;overscroll-behavior:contain}
+#settingsDialog::backdrop{background:#04090fd1}
+body:has(#settingsDialog[open]){overflow:hidden}
+#settingsHead{position:sticky;top:0;z-index:1;background:#0e1823;padding:17px 0 6px}
+#settingsHead h2{font-size:19px;font-weight:620}
+#closeSettings{padding:8px}
+#settingsDialog fieldset{min-width:0}
+#settingsDialog summary{font-weight:550}
+#settingsDialog summary span{font-weight:400}
+#displayBox{margin-top:10px;padding:0 18px 1px;background:var(--card);border:1px solid var(--line);border-radius:14px}
+#displayBox summary{color:var(--text);border:none}
+#displayBox fieldset{border:0;padding:0;margin:0 0 14px}
+#displayBox legend{color:#c1cfe0;font-size:13px;margin-bottom:7px}
+#displayBox p{margin:12px 0 15px}
+#viewSummary{float:right;color:var(--sky);font-size:13px}
+.choices{display:flex;background:#0a131e;border-radius:10px;padding:4px;gap:3px}
+.choices input{position:absolute;width:1px;height:1px;opacity:0}
+.choices label{flex:1;text-align:center;color:#aebfd3;font-size:14px;padding:8px 0;border-radius:7px;cursor:pointer}
+.choices input:checked+label{background:#21394b;color:#aff6e3;box-shadow:inset 0 0 0 1px #375769}
+.choices input:focus-visible+label,#settingsDialog :focus-visible,#settingsButton:focus-visible{outline:2px solid var(--sky);outline-offset:2px}
+#postToggle{cursor:pointer;display:inline-flex;align-items:center;gap:8px}
+#postToggle input{margin:0;width:16px;height:16px;accent-color:var(--mint)}
+#vitals.singleMetric{grid-template-columns:1fr}
+#vitals.noTrend svg,#vitals.noTrend .bar{display:none}
+#postPanel{padding:20px 24px}
+#postPanel h2{font-weight:600}
+.postValues{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:13px 20px;margin:16px 0}
+.postValues dt{font-size:13px;color:#aebfd3}
+.postValues dd{margin:3px 0 0;font-size:clamp(18px,2.2vw,24px);font-weight:550;overflow-wrap:anywhere}
+#postLast{color:var(--mint)}
+#postDetail{margin-top:0;border-top:1px solid var(--line)}
+#postDetail summary{color:var(--sky);padding:12px 0 0;border:0;font-size:13px}
+#postDetail p{padding-top:12px;line-height:1.65}
+#postDetail table{font-size:13px}#postDetail th,#postDetail td{padding:9px 6px}
+#postDetail th:first-child,#postDetail td:first-child{text-align:left;padding-left:0}
+@media(max-width:610px){
+ header .bar{gap:6px}#settingsButton{padding:5px 8px;gap:4px}
+ #settingsDialog{padding:0 12px 14px}#displayBox{padding:0 12px 1px}
+ #settingsHead{padding:12px 0 3px}
+ #settingsDialog summary span{float:none;display:block;margin:4px 0 0 17px}
+ .choices label{font-size:13px}
+ #postPanel{padding:14px}#postPanel .bar{gap:4px}#postAt{font-size:12px}
+ .postValues{grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin:12px 0}
+}
+@media(max-width:370px){header h1 svg{display:none}header h1{font-size:15px}header{gap:4px}header button,#settingsButton{padding:5px 6px}}
 </style>
 </head>
 <body><main>
-<header><h1><svg style="width:34px;height:27px;margin:0" viewBox="0 0 42 28" fill="none"><path d="M2 18H10L16 4L24 24L30 12H40" stroke="#56e0b7" stroke-width="4" stroke-linejoin="round" stroke-linecap="round"/></svg>接待压力</h1>
-<div class="bar"><small id="at">等待采样</small><form action="/panel/logout" method="post"><button>退出</button></form></div></header>
-<section id="hero" data-level="unknown">
-<p>当前压力 · 每秒刷新</p>
-<div class="dial"><svg viewBox="0 0 240 240" aria-hidden="true"><circle cx="120" cy="120" r="108" fill="none" stroke="#283d50" stroke-width="14"/><circle id="arc" cx="120" cy="120" r="108" fill="none" stroke="var(--tone)" stroke-width="14" stroke-linecap="round" pathLength="100" stroke-dasharray="100" stroke-dashoffset="100"/></svg>
-<div id="pressure">—</div></div>
-<div role="status" id="decision">正在读取压力</div><p id="note">等待第一个采样点</p>
-<div class="key"><span><b style="color:#59dfb2">•</b> 正常 &lt; 70%</span><span><b style="color:#ffca65">•</b> 留意 70–89%</span><span><b style="color:#ff886b">•</b> 建议减量 ≥ 90%</span></div>
-</section>
+<header><h1><svg style="width:34px;height:27px;margin:0" viewBox="0 0 42 28" fill="none"><path d="M2 18H10L16 4L24 24L30 12H40" stroke="#56e0b7" stroke-width="4" stroke-linejoin="round" stroke-linecap="round"/></svg>服务器负载</h1>
+<div class="bar"><small id="at">等待采样</small><button id="settingsButton" type="button" aria-haspopup="dialog" aria-controls="settingsDialog"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6h4m4 0h8M4 12h10m4 0h2M4 18h2m4 0h10"/><circle cx="10" cy="6" r="2"/><circle cx="16" cy="12" r="2"/><circle cx="8" cy="18" r="2"/></svg>设置</button><form action="/panel/logout" method="post"><button>退出</button></form></div></header>
 <div id="vitals">
-<article><h2>整机 CPU</h2><div class="value" id="hostCPU">—</div><div class="track"><i id="cpuTrack"></i></div><small id="processCPU">服务占用 —</small></article>
-<article><h2>整机内存</h2><div class="value" id="hostMemory">—</div><div class="track"><i id="memTrack"></i></div><small id="memorySize">已用 / 总量</small></article>
-<article><h2>响应延迟 · P99</h2><div class="value" id="response">—</div><div class="track"><i id="timeTrack"></i></div><small id="responseAvg">等待请求</small></article>
+<article id="cpuCard">
+<h2>整机 CPU</h2><div class="reading" id="hostCPU">—</div><small id="cpuMean">等待采样</small>
+<svg viewBox="0 0 300 100" preserveAspectRatio="none" role="img" aria-label="最近 60 秒整机 CPU 使用率，纵轴 0 至 100%"><path id="cpuLine"/></svg>
+<div class="bar"><span>−60 秒</span><span>现在</span></div>
+</article>
+<article id="memoryCard">
+<h2>整机内存</h2><div class="reading" id="hostMemory">—</div><small id="memorySize">已用 / 总量</small>
+<svg viewBox="0 0 300 100" preserveAspectRatio="none" role="img" aria-label="最近 60 秒整机内存使用率，纵轴 0 至 100%"><path id="memLine"/></svg>
+<div class="bar"><span>−60 秒</span><span>现在</span></div>
+</article>
 </div>
+<section id="postPanel" hidden>
+<div class="bar"><h2>POST 计算耗时</h2><small id="postAt">暂无计算记录</small></div>
+<dl class="postValues">
+<div><dt>最近一次计算</dt><dd id="postLast">—</dd></div>
+<div><dt>计算平均值</dt><dd id="postAvg">—</dd></div>
+<div><dt>计算 P95</dt><dd id="postP95">—</dd></div>
+<div><dt>本次线程 CPU</dt><dd id="postCPU">—</dd></div>
+<div><dt>本次排队</dt><dd id="postQueue">—</dd></div>
+<div><dt>本次服务端总耗时</dt><dd id="postTotal">—</dd></div>
+</dl>
+<details id="postDetail"><summary>逐次明细 · 最近 10 次</summary>
+<div class="table"><table><thead><tr><th>完成时间</th><th>计算 ms</th><th>线程 CPU ms</th><th>排队 ms</th><th>总耗时 ms</th></tr></thead><tbody id="postRows"></tbody></table></div>
+<p>计算从参数校验通过后开始，到引擎返回为止。线程 CPU 是其中调用线程实际运行的时间，不与计算耗时相加。总耗时含排队、读写和计算，不含客户端网络往返。平均值和 P95 统计最近最多 128 次返回 HTTP 200 的计算。</p></details>
+</section>
+<details id="incidents"><summary>最近 60 秒 · 请求与异常</summary>
 <section id="triage" data-state="idle">
-<div class="bar"><h2>最近 60 秒 <span id="issueCount">等待采样</span></h2><small id="coverage">仅统计已处理的请求和消息</small></div>
-<p id="action">正在读取服务端记录…</p>
+<div class="bar"><h2>请求统计 <span id="issueCount">等待采样</span></h2><small id="coverage">仅统计已处理的请求和消息</small></div>
 <div id="recentNumbers">
 <div><small>完成</small><b id="numDone">—</b></div>
 <div><small>成功</small><b id="numOK" class="green">—</b></div>
@@ -108,8 +187,72 @@ textarea{width:100%;resize:vertical;display:block;margin:12px 0;background:var(-
 <div class="table"><table><thead><tr><th>时间</th><th>当秒异常</th><th>P99</th><th>CPU</th><th>内存</th><th>在途</th></tr></thead><tbody id="recentEvents"></tbody></table></div>
 <p id="origins"></p>
 <small>IP 拦截在计算前独立计数。HTTP 按请求，WS 按业务消息。超时包含在 4xx 或 5xx 中。拒载来源含 WS 握手，不与 429 数量相加。保留最近 60 个采样点，重启清空。</small></details>
-</section>
-<details id="accessBox">
+</section></details>
+<details><summary>压测对账 · 客户端漏发还是服务端拒绝？</summary>
+<section><h2>导入一次压测结果</h2><p id="benchHelp">粘贴 bench 最后一行 JSON，仅在本页计算，不会上传。服务端看不到未发出的请求。</p>
+<textarea id="benchImport" rows="3" maxlength="8192" aria-label="压测结果 JSON" placeholder="粘贴完整 JSON，含 scheduled、ok、dropped 等字段" spellcheck="false" autocomplete="off"></textarea>
+<div class="bar"><button type="button" id="reconcile" class="blue">核对结果</button><button type="button" id="clearReport">清空</button></div>
+<div id="benchResult" role="status"></div></section></details>
+<details id="liveDetails"><summary>详细指标与吞吐趋势</summary>
+<div class="grid">
+<article><div class="label">完成 QPS</div><div class="value green" id="qps">—</div><small id="good">成功 QPS</small></article>
+<article><div class="label">在途 / 槽位</div><div class="value" id="flight">—</div><small id="slots">Worker 槽位</small></article>
+<article><div class="label">p99 延迟 · ms</div><div class="value" id="p99">—</div><small id="lat">p50 / p95</small></article>
+<article><div class="label">429 / 5xx 比例</div><div class="value" id="rates">—</div><small id="errors">累计错误</small></article>
+</div>
+<section><div class="bar"><h2>最近 60 秒</h2><div class="legend"><span id="qcap">▮ 完成 QPS</span><span class="blue" id="pcap">━ p99</span></div></div>
+<svg id="plot" viewBox="0 0 960 210" preserveAspectRatio="none" role="img" aria-label="最近六十秒完成吞吐与尾延迟"></svg>
+<div class="bar"><small>−60 秒</small><small>−30 秒</small><small>现在</small></div></section>
+<section><div class="bar"><h2>进程资源</h2><small>CPU 100% = 1 核 · RSS 实驻内存</small></div>
+<p id="processCPU"></p>
+<div class="table"><table><thead><tr><th>节点</th><th>CPU</th><th>RSS</th><th>在途 / 槽位</th><th>平均 ms</th><th>Go 协程</th><th>连接 / WS</th><th>FD</th></tr></thead><tbody id="nodes"></tbody></table></div></section>
+<section><div class="bar"><h2>协议分布</h2><small id="protocol">—</small></div></section>
+<section><div class="bar"><h2>服务累计</h2><small id="count">—</small></div></section>
+<footer>整机内存 = 总量 − 可用量；P99 为本秒已完成请求的服务端直方图桶上界。告警线（配置）：429 ≥ 1% · 5xx ≥ 0.1% · p99 &gt; 100 ms · 在途 ≥ 80% · CPU 超过可用核数的 70%。告警不改变准入。无请求时分位数显示 —。面板延迟为服务端采样，不代替客户端验收。</footer></details>
+</main>
+<dialog id="settingsDialog" aria-labelledby="settingsTitle">
+<div class="bar" id="settingsHead"><h2 id="settingsTitle">面板设置</h2>
+<button type="button" id="closeSettings" aria-label="关闭设置" autofocus><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M4 4l12 12M4 16L16 4"/></svg></button></div>
+<details name="settings" id="displayBox" open>
+<summary>首页显示<span id="viewSummary"></span></summary>
+<fieldset><legend>整机指标</legend>
+<div class="choices">
+<input type="radio" name="metric" id="both" value="both" checked><label for="both">CPU 和内存</label>
+<input type="radio" name="metric" id="cpuOnly" value="cpu"><label for="cpuOnly">仅 CPU</label>
+<input type="radio" name="metric" id="memoryOnly" value="memory"><label for="memoryOnly">仅内存</label>
+</div></fieldset>
+<fieldset><legend>整机趋势图</legend><div class="choices">
+<input type="radio" name="trend" id="trend0" value="0"><label for="trend0">隐藏</label>
+<input type="radio" name="trend" id="trend15" value="15"><label for="trend15">15 秒</label>
+<input type="radio" name="trend" id="trend30" value="30"><label for="trend30">30 秒</label>
+<input type="radio" name="trend" id="trend60" value="60" checked><label for="trend60">60 秒</label>
+</div></fieldset>
+<label id="postToggle"><input type="checkbox" id="showPost" checked>显示 POST 计算耗时</label>
+<p id="displayStatus" role="status">首页显示偏好保存在当前浏览器，不修改服务器配置。</p>
+</details>
+<details name="settings" id="limitsBox" hidden>
+<summary>计算容量设置<span id="limitsSummary">读取中</span></summary>
+<form id="limitsForm" novalidate>
+<fieldset id="limitFields" disabled>
+<div class="autoRow">
+<div><strong id="machineTitle">按服务器资源自动配置</strong><small id="machineInfo">读取可用 CPU、内存和 VM 占用，计算预算并立即保存以下四项设置。</small></div>
+<button type="button" id="autoLimits" aria-describedby="machineInfo"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><rect x="5" y="5" width="14" height="14" rx="3"/><path d="M9 2v3m6-3v3m-6 14v3m6-3v3M2 9h3m-3 6h3m14-6h3m-3 6h3M9 12l2 2 4-4"/></svg><span id="autoCaption">一键识别并应用</span></button>
+</div>
+<div class="limitInputs">
+<label>计算槽位 · 1–128<input id="limitSlots" name="slots" type="number" min="1" max="128" step="1" required><small id="slotNow"></small></label>
+<label>最长等待 · 0–60 秒<input id="limitWait" name="queue-wait" type="number" min="0" max="60" step="any" required><small id="waitNow"></small></label>
+<label><span>WS 会话数 · 1–<span id="sessionRange">1024</span>（可选）</span><input id="limitSessions" name="sessions" type="number" min="1" max="1024" step="1" placeholder="留空沿用启动值"><small id="sessionNow"></small></label>
+<label><span>WS 驻留 VM 上限 · 0–<span id="vmRange">1024</span></span><input id="limitVMs" name="ws-vms" type="number" min="0" max="1024" step="1" placeholder="留空沿用启动值"><small id="vmNow"></small></label>
+</div>
+<p id="vmBudget"></p>
+<p>WS 会话满时，新连接立即返回 429，不排队。最长等待只用于计算槽；已连接的 WS 等待超时会以 1013 关闭。</p>
+<p>VM 上限填 0 暂停新建。恢复默认会清除容量设置和自动预算。</p>
+<div class="bar"><button type="submit" id="saveLimits">保存</button><button type="button" id="resetLimits">恢复默认</button></div>
+</fieldset>
+<p id="limitsResult" role="status" aria-live="polite"></p>
+</form>
+</details>
+<details name="settings" id="accessBox">
 <summary>计算接口访问权限<span id="accessMode">读取中</span></summary>
 <fieldset disabled id="aclFields">
 <div class="bar"><label><input type="radio" name="mode" id="allIPs">允许所有 IP</label><label><input type="radio" name="mode" id="listedIPs">仅白名单</label><button type="button" id="addSelf">添加当前 IP</button></div>
@@ -120,27 +263,7 @@ textarea{width:100%;resize:vertical;display:block;margin:12px 0;background:var(-
 <div class="bar"><button type="button" id="saveAccess">保存并生效</button><button type="button" id="reloadAccess">恢复已保存设置</button></div>
 </fieldset><p id="policyResult" role="status"></p>
 </details>
-<details><summary>压测对账 · 客户端漏发还是服务端拒绝？</summary>
-<section><h2>导入一次压测结果</h2><p id="benchHelp">粘贴 bench 最后一行 JSON，仅在本页计算，不会上传。服务端看不到未发出的请求。</p>
-<textarea id="benchImport" rows="3" maxlength="8192" aria-label="压测结果 JSON" placeholder="粘贴完整 JSON，含 scheduled、ok、dropped 等字段" spellcheck="false" autocomplete="off"></textarea>
-<div class="bar"><button type="button" id="reconcile" class="blue">核对结果</button><button type="button" id="clearReport">清空</button></div>
-<div id="benchResult" role="status"></div></section></details>
-<details id="liveDetails"><summary>查看详细指标与最近 60 秒趋势</summary>
-<div class="grid">
-<article><div class="label">完成 QPS</div><div class="value green" id="qps">—</div><small id="good">成功 QPS</small></article>
-<article><div class="label">在途 / 槽位</div><div class="value" id="flight">—</div><small id="slots">Worker 槽位</small></article>
-<article><div class="label">p99 延迟 · ms</div><div class="value" id="p99">—</div><small id="lat">p50 / p95</small></article>
-<article><div class="label">429 / 5xx 比例</div><div class="value" id="rates">—</div><small id="errors">累计错误</small></article>
-</div>
-<section><div class="bar"><h2>最近 60 秒</h2><div class="legend"><span id="qcap">▮ 完成 QPS</span><span class="blue" id="pcap">━ p99</span></div></div>
-<svg id="plot" viewBox="0 0 960 210" preserveAspectRatio="none" role="img" aria-label="最近六十秒完成吞吐与尾延迟"></svg>
-<div class="bar"><small>−60 秒</small><small>−30 秒</small><small>现在</small></div></section>
-<section><div class="bar"><h2>进程资源</h2><small>CPU 100% = 1 核 · RSS 实驻内存 · 无应用排队</small></div>
-<div class="table"><table><thead><tr><th>节点</th><th>CPU</th><th>RSS</th><th>在途 / 槽位</th><th>平均 ms</th><th>Go 协程</th><th>连接 / WS</th><th>FD</th></tr></thead><tbody id="nodes"></tbody></table></div></section>
-<section><div class="bar"><h2>协议分布</h2><small id="protocol">—</small></div></section>
-<section><div class="bar"><h2>服务累计</h2><small id="count">—</small></div></section>
-<footer>整机内存 = 总量 − 可用量；P99 为本秒已完成请求的服务端直方图桶上界。告警线（配置）：429 ≥ 1% · 5xx ≥ 0.1% · p99 &gt; 100 ms · 在途 ≥ 80% · CPU 超过可用核数的 70%。告警不改变准入。无请求时分位数显示 —。面板延迟为服务端采样，不代替客户端验收。</footer></details>
-</main>
+</dialog>
 <script>
 const $=id=>document.getElementById(id), fmt=(n,k=1)=>n.toFixed(k), pct=n=>fmt(n*100,2)+'%';
 function set(id,text,warn=false){let e=$(id);e.textContent=text;if(e.classList.contains('value'))e.parentElement.classList.toggle('warn',warn)}
@@ -165,30 +288,92 @@ function row(label,d){
  let c=r.insertCell();c.textContent=v;if((i===1&&hot)||(i===3&&occupied(d)))c.className='warn'
  });return hot||occupied(d)
 }
-function vitals(d){
- const valid=v=>Number.isFinite(v)&&v>=0;
- const bar=(id,v,yellow=70,red=90)=>{
-  let el=$(id);el.style.width=(valid(v)?Math.min(100,v):0)+'%';
-  el.className=v>=red?'red':v>=yellow?'amber':'';
- };
- let cpu=d?.host_cpu_pct,ram=d?.host_memory_pct,ms=d?.p99_ms,seen=d?.qps>0;
- set('hostCPU',valid(cpu)?fmt(cpu)+'%':'—',cpu>=90);
- set('processCPU',valid(cpu)?'服务 '+fmt(d.service_cpu_pct)+'% · '+d.go_procs+' 核':'无采样');
- set('hostMemory',valid(ram)?fmt(ram)+'%':'—',ram>=90);
- set('memorySize',valid(ram)?fmt(d.host_memory_used_bytes/1073741824,2)+' / '+fmt(d.host_memory_total_bytes/1073741824,2)+' GiB':'无采样');
- set('response',seen?fmt(ms,ms<10?2:0)+' ms':'—',seen&&ms>100);
- set('responseAvg',seen?'平均 '+fmt(d.avg_ms,2)+' ms · '+d.inflight+' 在途':d?.inflight?d.inflight+' 个请求处理中':'暂无完成请求');
- bar('cpuTrack',cpu);bar('memTrack',ram);bar('timeTrack',seen?ms:0,70,100.01);
+const dialog=$('settingsDialog');
+$('settingsButton').onclick=()=>{dialog.showModal();dialog.scrollTop=0};
+$('closeSettings').onclick=()=>dialog.close();
+dialog.addEventListener('click',e=>{
+ if(e.target!==dialog)return;
+ const b=dialog.getBoundingClientRect();
+ if(e.clientX<b.left||e.clientX>b.right||e.clientY<b.top||e.clientY>b.bottom)dialog.close();
+});
+const displayKey='panel.display.v1';
+let display={metric:'both',trend:60,post:true},latest=null;
+try{
+ const v=JSON.parse(localStorage.getItem(displayKey));
+ if(v&&['both','cpu','memory'].includes(v.metric)&&[0,15,30,60].includes(v.trend)&&typeof v.post==='boolean')
+  display={metric:v.metric,trend:v.trend,post:v.post};
+}catch{}
+function applyDisplay(){
+ const {metric,trend,post}=display;
+ const selected=document.querySelector('#displayBox input[name=metric][value="'+metric+'"]');
+ selected.checked=true;
+ $('trend'+trend).checked=true;
+ $('showPost').checked=post;
+ $('cpuCard').hidden=metric==='memory';
+ $('memoryCard').hidden=metric==='cpu';
+ $('vitals').classList.toggle('singleMetric',metric!=='both');
+ $('vitals').classList.toggle('noTrend',trend===0);
+ for(const card of [$('cpuCard'),$('memoryCard')]){
+  card.querySelector('.bar span').textContent='−'+trend+' 秒';
+  card.querySelector('svg').setAttribute('aria-label',card.querySelector('h2').textContent+' · 最近 '+trend+' 秒，纵轴 0 至 100%');
+ }
+ set('viewSummary',selected.labels[0].textContent+(trend?' · '+trend+' 秒':'')+(post?' · POST':''));
+ show(latest);
+}
+$('displayBox').onchange=()=>{
+ display={metric:document.querySelector('input[name=metric]:checked').value,
+          trend:Number(document.querySelector('input[name=trend]:checked').value),post:$('showPost').checked};
+ applyDisplay();
+ try{localStorage.setItem(displayKey,JSON.stringify(display));set('displayStatus','已保存在当前浏览器，不修改服务器配置。')}
+ catch{set('displayStatus','浏览器存储不可用，本次修改仅在当前页面生效。')}
+};
+function postValues(d){
+ const t=d?.post_timing;
+ $('postPanel').hidden=!display.post||(!d?.single&&!t);
+ if($('postPanel').hidden)return;
+ set('postAt',t?new Date(t.last_at_ms).toLocaleString('zh-CN',{month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',second:'2-digit',hour12:false})+' · 最近 '+t.count+' 次计算':'暂无计算记录');
+ const number=v=>!Number.isFinite(v)||v<0?'—':v>0&&v<.01?'<0.01':fmt(v,2);
+ const duration=v=>{const n=number(v);return n==='—'?n:n+' ms'};
+ for(const [id,key] of [['postLast','last_ms'],['postAvg','avg_ms'],['postP95','p95_ms'],['postCPU','last_cpu_ms'],['postQueue','last_queue_ms'],['postTotal','last_total_ms']])
+  set(id,duration(t?.[key]));
+ const rows=$('postRows');
+ rows.replaceChildren();
+ for(const v of t?.recent||[]){
+  const row=rows.insertRow();
+  const when=new Date(v.at_ms).toLocaleTimeString('zh-CN',{hour12:false})+'.'+String(v.at_ms%1000).padStart(3,'0');
+  for(const text of [when,number(v.compute_ms),number(v.cpu_ms),number(v.queue_ms),number(v.total_ms)])
+   row.insertCell().textContent=text;
+ }
+ if(!rows.rows.length){const cell=rows.insertRow().insertCell();cell.colSpan=5;cell.textContent='暂无计算记录'}
+}
+const percentOK=v=>Number.isFinite(v)&&v>=0&&v<=100;
+// Raw host counters only. Never mix capacity, response codes or process CPU into these readings.
+function resource(id,line,value,points,key,at){
+ set(id,percentOK(value)?fmt(value)+'%':'—');
+ // Fixed 0–100% scale. Leave missing samples blank rather than drawing false zeros.
+ let path='',join=false;
+ for(let i=0;i<points.length;i++){
+  const p=points[i];
+  if(!percentOK(p[key])){join=false;continue}
+  if(i&&p.at-points[i-1].at>2)join=false;
+  const x=300-300*(at-p.at)/(display.trend||60);
+  path+=(join?'L':'M')+x+','+fmt(100-p[key],2);
+  join=true;
+ }
+ $(line).setAttribute('d',path);
 }
 function show(d){
- vitals(d);
- let v=d?.pressure_pct??-1,missing=v<0,critical=v>=90,fail=d&&d.rate_5xx>=.001,slow=d&&d.p99_ms>100;
- let why={host:'整机 CPU',memory:'整机内存',slots:'计算槽',cpu:'服务 CPU',connections:'连接数',sessions:'会话数',busy:'计算请求已被拒绝'}[d?.pressure_reason]||'服务';
- $('hero').dataset.level=missing?'unknown':critical||fail?'red':v>=70||slow?'amber':'green';
- $('arc').setAttribute('stroke-dashoffset',100-Math.max(v,0));
- $('pressure').innerHTML=missing?'—':Number(v)+'<small>%</small>';
- set('decision',missing?'暂无读数':fail?'服务异常，请暂停发压':critical?'接近满载，建议暂停加压':slow?'响应变慢，请检查计算耗时':v>=70?'请留意压力':'运行正常');
- set('note',missing?'检查服务连接后再判断，当前不是零压力。':fail?'有请求失败，请查看下方详情。':d.pressure_reason==='busy'?'本秒出现拒载，请减少客户端请求。':critical?why+' 接近上限，请减量或扩容。':slow?'本秒 P99 超过 100 ms，即使 CPU 不高也需留意。':v>=70?why+' 占用较高，建议先保持当前请求量。':'当前还有余量，无需减量。');
+ latest=d;
+ postValues(d);
+ const points=(d?.history||[]).filter(p=>p.at>d.at-(display.trend||60)&&p.at<=d.at);
+ resource('hostCPU','cpuLine',d?.host_cpu_pct,points,'host_cpu_pct',d?.at);
+ resource('hostMemory','memLine',d?.host_memory_pct,points,'host_memory_pct',d?.at);
+ const cpu=points.map(p=>p.host_cpu_pct).filter(percentOK);
+ set('cpuMean',cpu.length?'平均 '+fmt(cpu.reduce((a,b)=>a+b,0)/cpu.length)+'% · '+cpu.length+' 个样本':'暂无采样');
+ const gib=b=>fmt(b/1073741824,1);
+ set('memorySize',percentOK(d?.host_memory_pct)&&d.host_memory_total_bytes>0?
+     '已用 '+gib(d.host_memory_used_bytes)+' / '+gib(d.host_memory_total_bytes)+' GiB':'暂无采样');
+ set('processCPU',d?'服务 CPU（按可用核数折算）'+scale(d.service_cpu_pct)+' · 平均响应 '+(d.qps?fmt(d.avg_ms,2)+' ms':'—'):'');
 }
 const nc=n=>n.toLocaleString('zh-CN');
 const scale=v=>v<0?'—':fmt(v)+'%';
@@ -208,8 +393,7 @@ function analyse(points){
   if(p.p99_ms>100)notes.push('响应慢');
   if(p.host_cpu_pct>=90)notes.push('CPU 高');
   if(p.host_memory_pct>=90)notes.push('内存高');
-  if(p.pressure_pct>=90&&!notes.length)notes.push('压力高');
-  if(p.pressure_pct<0)notes.push('无压力读数');
+  if(!percentOK(p.host_cpu_pct)||!percentOK(p.host_memory_pct))notes.push('采样缺失');
   if(notes.length)events.push({p,notes});
  }
  return {sum,events:events.reverse()};
@@ -227,18 +411,6 @@ function triage(d){
  $('triage').dataset.state=!available?'idle':active?'issue':'ok';
  set('coverage',available?points.length+' 个采样点 · HTTP 请求 + WS 消息':'无可用采样');
  set('issueCount',!d?'采样中断':!available?'等待采样':active?events.length+' 个异常采样点':s.completed?'未见异常':'暂无请求');
- const tip=!d?'无法获取最新数据，请检查服务连接。':!available?'等待第一个完整采样点。':
- !d.single&&!d.worker?'Worker 暂无读数，先检查进程和网关到 Worker 的连接。':
- s.timeouts?'出现超时。对照同一秒的 P99、在途与 CPU，检查计算耗时和超时设置。':
- s.failed?'出现服务错误。按下方时间核对进程日志和 Worker 状态。':
- s.peer_busy?'Worker 有拒载。检查计算槽和会话数，先减少客户端并发。':
- s.local_busy||s.rejected?'出现拒载。检查本地槽位和 WS 会话占用，降低客户端并发。':
- s.ip_denied?'有请求被 IP 白名单拦截，未进入计算。请核对客户端的实际出口 IP。':
- s.other_4xx?'出现其他 4xx。检查输入字段、请求大小和 WS 发送顺序。':
- points.some(p=>p.p99_ms>100)?'有慢响应。展开查看发生时间，核对当时 CPU 和在途数。':
- active?'有高压力或采样缺失。请查看对应时间的资源读数。':
- s.completed?'未发现拒载、错误或慢响应。客户端有漏发时，请用下方压测对账。':'暂无完成记录。没有请求时，不计算成功率。';
- set('action',tip);
  set('timelineTitle',active?'查看异常时间线 · 最近 '+new Date(events[0].p.at*1000).toLocaleTimeString():'查看异常时间线');
  set('origins',available?(d.single?'服务本地':'网关本地')+'拒载 '+s.local_busy+' 次'+(d.single?'':' · 上游拒载 '+s.peer_busy+' 次'):'等待采样');
  const body=$('recentEvents');body.replaceChildren();
@@ -278,6 +450,62 @@ $('reconcile').onclick=()=>{
 };
 $('clearReport').onclick=()=>{$('benchImport').value='';set('benchResult','')};
 $('benchImport').oninput=()=>set('benchResult','');
+let currentLimits=null, editingLimits=false, loadingLimits=false;
+function limitMessage(message,failed=false){
+ $('limitsResult').className=failed?'warn':'green';
+ set('limitsResult',message);
+}
+function renderLimits(data){
+ const source={server:'自动识别',auto:'自动=核数',flag:'手动 · 启动参数',panel:'手动 · 面板',default:'默认'};
+ const {slots,queue_wait_seconds:wait,sessions,ws_vms:vms,sources,vm_budget:b}=data;
+ const h=data.hardware, cap=b.total_mib?8192:1024;
+ $('limitSessions').max=h?h.session_max:cap;$('limitVMs').max=cap;
+ set('sessionRange',$('limitSessions').max);set('vmRange',cap);
+ const gib=m=>Number((m/1024).toFixed(1))+' GiB';
+ set('machineTitle',h?[({darwin:'macOS',linux:'Linux'})[h.os]||h.os,h.virtualization,h.cores+' / '+h.logical_cpus+' 核可用',gib(h.memory_mib),h.cgroup_limited?'已计入容器配额':''].filter(Boolean).join(' · '):'按服务器资源自动配置');
+ set('machineInfo',h?'检测时可用 '+gib(h.available_mib)+' · 进程 RSS '+h.rss_mib+' MiB · 驻留 VM '+h.live_vms+' · 在途 POST '+h.active_posts+'。点击即重新配置。':'读取可用 CPU、内存和 VM 占用，计算预算并立即保存以下四项设置。');
+ set('vmNow','当前 '+vms+'（'+source[sources.ws_vms]+'）');
+ const basis=h?(h.samples.ws_samples+h.samples.post_samples?'参考 RSS 增量（WS / POST 样本 '+h.samples.ws_samples+' / '+h.samples.post_samples+'）。':h.estimated_costs?'暂无独立负载样本，单台内存为估算值。':'单台内存取自启动参数。'):'';
+ set('vmBudget',b.total_mib?'VM 预算 '+b.total_mib+' MiB · POST 预留 '+(b.post_mib*slots)+' MiB · 单台 WS / POST 按 '+b.ws_mib+' / '+b.post_mib+' MiB 计。最多驻留 '+data.ws_vm_budget_limit+' 台。'+basis:'尚未配置 VM 预算，驻留上限仅允许 0 或 1。可一键识别服务器资源并分配预算。');
+ set('limitsSummary',slots+' 槽（'+source[sources.slots]+'） · 等待 '+wait+' 秒 · WS '+sessions);
+ set('slotNow','当前 '+slots+'（'+source[sources.slots]+'）');
+ set('waitNow','当前 '+wait+' 秒（'+source[sources.queue_wait_seconds]+'）');
+ set('sessionNow','当前 '+sessions+'（'+source[sources.sessions]+'）');
+ if(!editingLimits){
+  $('limitSlots').value=slots;$('limitWait').value=wait;$('limitSessions').value=sessions;$('limitVMs').value=vms;
+ }
+ currentLimits=data;
+}
+async function limits(action){
+ if(loadingLimits)return;
+ const save=action==='save',reset=action==='reset',auto=action==='auto',fields=$('limitFields');
+ if(save){
+  for(const [id,msg] of [['limitSlots','计算槽位必须是 1–128 的整数。'],['limitWait','最长等待必须在 0–60 秒之间。'],['limitSessions','WS 会话数必须是 1–'+$('limitSessions').max+' 的整数。'],['limitVMs','WS 驻留 VM 上限必须是 0–'+$('limitVMs').max+' 的整数。']]){
+   if(!$(id).checkValidity()){limitMessage(msg,true);$(id).focus();return}
+  }
+ }
+ loadingLimits=true;fields.disabled=true;
+ if(auto)set('autoCaption','正在识别…');
+ limitMessage(auto?'正在读取服务端资源并计算预算…':save?'保存中…':reset?'恢复中…':'读取中…');
+ try{
+  const data=save?{slots:$('limitSlots').valueAsNumber,queue_wait_seconds:$('limitWait').valueAsNumber,sessions:$('limitSessions').value===''?undefined:$('limitSessions').valueAsNumber,ws_vms:$('limitVMs').value===''?undefined:$('limitVMs').valueAsNumber}:{};
+  const opts=action?{method:'POST',headers:{'Content-Type':'application/json','X-Panel-Action':action+'-limits'},body:JSON.stringify(data)}:{};
+  const res=await fetch('/api/limits',{...opts,cache:'no-store',signal:AbortSignal.timeout(5000)});
+  if(res.status===401){location.replace('/panel');return}
+  if(!res.ok)throw Error([400,413,422,500].includes(res.status)?await res.text():'无法读取或保存设置，请刷新重试。');
+  const result=await res.json();
+  if(action)editingLimits=false;
+  renderLimits(result);
+  limitMessage(result.warning||(auto?'已按服务器资源保存并生效，无需再次保存。':save?'已保存，计算容量已生效。':reset?'已清除面板设置，当前值已生效。':editingLimits?'当前值已更新，编辑内容尚未保存。':''),!!result.warning);
+ }catch(e){
+  limitMessage(e.name==='Error'?e.message:'无法确认当前设置，请刷新核对。',true);
+  if(!currentLimits)set('limitsSummary','未能读取，请刷新');
+ }finally{set('autoCaption','一键识别并应用');fields.disabled=!currentLimits;loadingLimits=false}
+}
+$('limitsForm').onsubmit=e=>{e.preventDefault();limits('save')};
+$('autoLimits').onclick=()=>limits('auto');
+$('resetLimits').onclick=()=>limits('reset');
+$('limitFields').oninput=()=>{editingLimits=true;limitMessage('尚未保存')};
 async function access(save){
  const status=$('policyResult'),fields=$('aclFields');
  const entries=$('allowEntries').value.split(/\r?\n/).map(v=>v.trim()).filter(Boolean);
@@ -312,19 +540,32 @@ $('addSelf').onclick=()=>{
 $('aclFields').oninput=()=>set('policyResult','尚未保存');
 $('reloadAccess').onclick=()=>access(false);
 $('saveAccess').onclick=()=>access(true);
+applyDisplay();
 access(false);
-let polling=false;
+let polling=false,lastAt,lastChange;
+function stale(at,now){
+ if(!Number.isFinite(at)||at<=0)return true;
+ if(at!==lastAt){lastAt=at;lastChange=now}
+ return now-lastChange>3500;
+}
 async function tick(){
  if(polling)return;polling=true;
  try{
  let resp=await fetch('/api/stats',{cache:'no-store',signal:AbortSignal.timeout(2500)});
  if(resp.status===401){location.replace("/panel");return}if(!resp.ok)throw Error();let d=await resp.json(),w=d.worker,t=d.totals;
+ if(stale(d.at,performance.now()))throw Error('stale sample');
+ if(d.single){
+  const l=currentLimits;
+  if($('limitsBox').hidden || (l&&(l.slots!==d.limit||l.sessions!==d.max_sessions||l.ws_vms!==d.ws_vms||l.queue_wait_seconds!==d.queue_wait_seconds))){
+   $('limitsBox').hidden=false;limits();
+  }
+ }
  show(d);triage(d);document.body.dataset.offline='false';let busy=occupied(d)||(w&&occupied(w)),slow=d.p99_ms>100,err=d.rate_429>=.01||d.rate_5xx>=.001;
- set('at',new Date(d.at*1000).toLocaleTimeString());set('qps',fmt(d.qps));set('good','成功 '+fmt(d.success_qps)+' QPS');
- set('flight',usage(d),busy);set('slots',d.single?'单进程 · '+d.go_procs+' 核':w?'Worker '+w.inflight+' / '+w.limit+' 槽':'Worker 无采样');
+ set('at',new Date(d.at*1000).toLocaleTimeString('zh-CN',{hour12:false}));set('qps',fmt(d.qps));set('good','成功 '+fmt(d.success_qps)+' QPS');
+ set('flight',usage(d),busy);set('slots',d.single?'单进程 · '+d.go_procs+' 核 · 等待 '+d.queue_wait_seconds+' 秒':w?'Worker '+w.inflight+' / '+w.limit+' 槽':'Worker 无采样');
  set('p99',d.qps?fmt(d.p99_ms,2):'—',slow);set('lat',d.qps?'p50 '+fmt(d.p50_ms,2)+' · p95 '+fmt(d.p95_ms,2):'暂无请求');
  set('rates',pct(d.rate_429)+' / '+pct(d.rate_5xx),err);set('errors',d.single?'计算拒载 '+d.local_429:'429 累计：网关 '+d.local_429+' · Worker '+d.upstream_429);
- set('protocol','HTTP '+fmt(d.http_qps)+' QPS · p50 / 95 / 99 = '+[d.http_p50_ms,d.http_p95_ms,d.http_p99_ms].map(v=>fmt(v,2)).join(' / ')+' ms · WS '+fmt(d.ws_qps)+' 消息/s · 会话 '+d.sessions+' / '+(d.max_sessions||'不限流'));
+ set('protocol','HTTP '+fmt(d.http_qps)+' QPS · p50 / 95 / 99 = '+[d.http_p50_ms,d.http_p95_ms,d.http_p99_ms].map(v=>fmt(v,2)).join(' / ')+' ms · WS '+fmt(d.ws_qps)+' 消息/s · 会话 '+d.sessions+' / '+(d.max_sessions||'不限流')+(d.single?' · 驻留 VM '+d.ws_vms_live+' / '+d.ws_vms:''));
  set('count','共 '+t.requests+' · POST '+t.post+' · GET '+t.get+' · WS '+t.ws+' · 其他 4xx '+t.other_4xx+' · 5xx '+t.failed+' · 超时 '+t.timeouts);
  $('nodes').replaceChildren();row(d.single?'服务':'网关',d);if(!d.single)row('Worker',w);
  chart(d.history||[]);

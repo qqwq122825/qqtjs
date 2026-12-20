@@ -81,10 +81,37 @@ result = (x + y) mod M            # 完成所有轮次后
 ## 3. 边界、失败和统计
 
 - 默认 HTTP 请求 16 KiB、网关接收的 Worker HTTP 响应 64 KiB；WS 每条消息 64 KiB。空闲 30 s，总时长 5 min，Worker 每步 5 s、网关每步 6 s。HTTP 请求取消随上下文传递；计算定期检查取消。不做应用重试。
-- **网关缺省不按速率、CPU、在途或 WS 会话数限流**。0 代表仅计数。Worker 计算槽默认 = 本机可用核数（`GOMAXPROCS(0)`，1..128）、512 条 WS 会话；没有应用等待队列。底层 TCP、FD、报文和时间边界不取消。
-- HTTP 输入不合法 400；读超时 408；过大 413；Worker 满或 WS 握手满 429，Retry-After: 1；依赖故障 502、退出中 503、超时 504。错误体为 `{"status":429,"error":"busy","retry_after":1}` 这类独立对象；不是成功消息的外壳。
+- **网关缺省不按速率、CPU、在途或 WS 会话数限流**。0 代表仅计数。Worker 计算槽默认 = 本机可用核数（`GOMAXPROCS(0)`，1..128）、512 条 WS 会话；满槽等待默认 3 秒，握手达到会话上限时不等待。底层 TCP、FD、报文和时间边界不取消。
+- HTTP 输入不合法 400；读超时 408；过大 413；Worker 等待超时、禁用等待且槽满或 WS 握手满 429，Retry-After: 1；依赖故障 502、退出中 503、超时 504。错误体为 `{"status":429,"error":"busy","retry_after":1}` 这类独立对象；不是成功消息的外壳。
 - WS 升级后不发送伪造的 HTTP 响应：正常 1000，退出 1001，二进制 1003，字段/顺序/空闲不合规 1008，超长 1009，依赖错误 1011，过载 1013（reason: retry_after=1，统计为 429），步超时 4004（统计为 504）。不能透明恢复或静默重放。
 - 统计以完成的 HTTP 调用与 WS 客户端消息为单位；S1、握手、控制帧和面板请求不是计算请求。每进程 local_429 表示本地拒绝，upstream_429 表示收到后端拒绝，两项也包含握手拒绝，不能再和 totals.rejected 累加。面板每秒取一次 Worker 的 /api/stats，主要字段为 at（Unix 秒）、limit、inflight、sessions、max_sessions、avg_ms、cpu_pct、rss_bytes、goroutines、connections、fd、go_procs。无采样显示不可用，不阻塞计算。
+
+### 3.1 单进程计算容量（管理面，不是业务协议）
+
+- 8090 登录后可在「计算容量设置」调整 `slots`（1–128，默认可用核数）、`queue-wait`（0–60 秒，默认 3 秒）、`sessions`（默认 512，无预算上限 1024，有预算上限 8192）和 `ws_vms`（0–8192，默认 1，另受预算限制）。优先级：面板 > 启动参数 > 默认。历史双进程网关不加载这些覆盖。
+- `GET /api/limits` 返回 `slots`、`queue_wait_seconds`、`sessions`、`ws_vms` 与逐项 `sources`（panel / flag / auto / default）。同路径 POST 复用面板登录和同源检查，未登录 401。提交 `Content-Type: application/json` 和 `X-Panel-Action: save-limits`，示例：`{"slots":4,"queue_wait_seconds":3,"sessions":512}`。省略 sessions 或 ws_vms 则各自沿用启动值；显式 ws_vms=0 暂停新建。恢复默认使用 `X-Panel-Action: reset-limits` 和 `{}`。
+- 范围、不超过连接数的会话限制及原有内存预算一并校验；非法输入返回 400。先用同目录临时文件替换 `PANEL_STATE_DIR/limits.json`（0600），成功后再原子发布整组参数；恢复时先清除文件。存储失败返回 500，不改变运行值。重启时重新校验。
+- HTTP 与 WS 消息按新上限准入；在途计算、已建立的 WS 不受缩容影响。已等待的调用保留原期限；0 秒满槽立即拒绝。取得槽位后再计本步超时，WS 总时限仍有效；统计延迟包含等待。管理接口不占计算槽。
+- 单进程面板的 `/api/stats.post_timing` 在有 HTTP 200 的计时 POST 后出现。按完成顺序保留最近 128 次，`count` 是窗口大小，`avg_ms`、`p95_ms` 为计算耗时均值与最近秩 P95。`last_at_ms` 是完成时间（Unix 毫秒）；`last_ms` 是校验后引擎调用的真实经过时间，`last_cpu_ms` 是调用线程 CPU 耗时（不可用为 -1），`last_queue_ms` 仅统计等待槽位，`last_total_ms` 是 HTTP handler 到响应写出返回，均为毫秒。总耗时不是客户端网络时间。最新 10 条 `recent` 只含 `at_ms/compute_ms/cpu_ms/queue_ms/total_ms`，不携带请求和响应内容。计时只用于监控，不更改业务响应。单独部署的网关不会把代理往返冒充引擎耗时。
+- `/metrics` 新增 `service_post_compute_samples`（窗口计数）、`service_post_compute_last_timestamp_seconds`、`service_post_compute_last_seconds`、`service_post_compute_avg_seconds`、`service_post_compute_p95_seconds`、`service_post_compute_thread_cpu_last_seconds`（可用时）、`service_post_queue_last_seconds`、`service_post_handler_last_seconds`；无样本不输出。计时取自内存中的有界窗口，重启清空。
+- 首屏的整机 CPU、内存分别取 `/api/stats` 的 `host_cpu_pct`、`host_memory_pct`（0–100，-1 表示无采样），内存字节数取 `host_memory_used_bytes` 和 `host_memory_total_bytes`。对应 `/metrics` 的 `host_cpu_usage_percent`、`host_memory_usage_percent`。曲线用 `history` 中同名字段，不使用业务状态码、槽位或会话占用。
+- 兼容的服务综合指标 `pressure_pct` / `service_pressure_percent` 仍计入资源和容量使用率；取消 429 强制置 100 以及 `pressure_reason=busy` 分支。拒载单独计入 `window.rejected`、`window.local_busy`、`window.peer_busy` 等原有计数。未改变准入行为。
+- `/api/stats` 的 `limit`、`queue_wait_seconds`、`max_sessions` 对应 `/metrics` 的 `service_limit`、`service_queue_wait_seconds`、`service_ws_limit`。限额读取当前值，不必等待下一次压力采样。
+
+#### 一键读取并应用
+
+- 已登录时 `POST /api/limits`，`Content-Type: application/json`，`X-Panel-Action: auto-limits`，请求体 `{}`。不接受客户端申报硬件或预算。未登录 401，错误动作 403，非法内容 400，无法识别或资源不足 422，写盘失败 500。先持久化、再发布。读取接口不触发自动设置。
+- 返回 `sources` 各字段为 `server`，并在 `hardware` 中显示检测快照、有效核数、内存（MiB）、RSS、打开文件上限、可用会话上限和成本估计依据。不是持续修改的控制器。后续「保存」可覆盖参数，但保留同一预算；「恢复默认」清除自动预算。旧版回滚前备份 limits.json 并移除旧版不识别的 `auto_capacity`，同时检查旧版容量范围。
+- 资源计算：有效核数取进程可用逻辑 CPU、GOMAXPROCS 与 Linux 配额的较小值。总预算 B 以 MiB 计，不高于有效总内存的 2/3、检测时可用内存的 3/4、以及扣除 Go 软预算和 min(1 GiB, 内存的 1/4) 系统预留后余量的 3/4；显式预算是额外上限。自动推荐量只使用 B 的 75%，先给每个槽留 POST 内存，再按单台 WS 成本分配驻留名额。会话数目标取 64 与驻留名额两倍的较大值，受实际文件描述符、连接、消息缓冲和 8192 上限约束。连接数默认 4096，参数上限 32768，不会因点击而扩张。计算时间和实际吞吐不是由 CPU 核数推算的保证。
+
+<a id="vm-admission"></a>
+### 3.2 原生 Worker 的驻留名额
+
+- 仅原生 Worker 申请 WS VM。identifier 返回后保留轻量对象；下一步先尝试取得名额，Rust 在校验 start 通过后才建机。名额覆盖启动、等待和清理；finish 不再次申请。失败、断开、空闲超时和关闭均先销毁再归还。并发冷启动最多 `max(1, slots-1)` 个，限制的是同时 start，而非独占一个 CPU，不能代替混合压测。mockworker 仅模拟面板与传输，不创建原生 VM。
+- 满 VM 或冷启动受限时不占槽等待名额，WS 关闭 1013 / `retry_after=1`。HTTP 超额 429 / `Retry-After: 1`。若热调低 WS、同时增加槽位，旧 VM 在真正销毁前仍计费，可能短暂拒绝 POST；反向调整时同样计入尚未完成的 POST。WS 待读超时 1008，本步执行超时 4004。
+- `GET /api/limits` 额外返回 `vm_budget`（total_mib、post_mib、ws_mib）与 `ws_vm_budget_limit`（按当前槽位计算的上限，非剩余名额）。未启用预算时上限为 1；三项预算必须同时为正或同时为 0。示例（已配置足够预算）：`{"slots":4,"queue_wait_seconds":3,"sessions":64,"ws_vms":32}`。旧版 limits.json 仍兼容；回退旧程序前先备份新文件并移除新字段，旧版严格校验未知字段。
+- `/api/stats` 中 `ws_vms_live`、`ws_vms`、`ws_vms_starting`、`vm_posts_inflight` 分别为当前租用量、上限、启动中、在途 POST。对应 `/metrics`：`service_ws_vms`、`service_ws_vm_limit`、`service_ws_vms_starting`、`service_vm_posts_inflight`。
+- `service_admission_rejected_total{reason="..."}` 将本地拒绝拆为 slots、sessions、ws_vms、ws_start、vm_budget；这是原因明细，不和 429 总数相加。另有 `service_ws_vm_start_total`、`service_ws_vm_start_timeout_total`、`service_ws_vm_start_max_ms`（获准 start 后进入原生步骤，包括校验、建机和计算）和 `service_ws_vm_idle_total`。
 
 ## 4. Worker 替换边界
 

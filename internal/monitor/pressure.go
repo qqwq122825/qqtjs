@@ -2,8 +2,9 @@ package monitor
 
 import "math"
 
-// This index is display only. It is never consulted by the request path.
-func (s *Snapshot) measure(rejected bool) {
+// Legacy service utilization includes configured limits, not rejection events.
+// The panel uses HostCPU and MemoryPct directly, never this composite index.
+func (s *Snapshot) measure() {
 	s.Pressure = -1
 	if s.Cores <= 0 || (!s.Single && s.Worker == nil) {
 		s.Reason = "unavailable"
@@ -41,10 +42,6 @@ func (s *Snapshot) measure(rejected bool) {
 		consider(node.InFlight, node.Max, "slots")
 		consider(node.Sessions, node.MaxSessions, "sessions")
 		consider(node.Connections, node.MaxConnections, "connections")
-	}
-	if rejected || s.R429 > 0 {
-		value = 100
-		s.Reason = "busy"
 	}
 	s.Pressure = int(math.Min(100, math.Round(value)))
 }

@@ -47,3 +47,48 @@ func TestSample(t *testing.T) {
 		t.Fatal(w.Body.String())
 	}
 }
+
+func TestLiveLimitsSnapshot(t *testing.T) {
+	a := Limits{Slots: 1, Sessions: 2, QueueWait: 0}
+	b := Limits{Slots: 3, Sessions: 4, QueueWait: 5 * time.Second}
+	m := NewMeter(a, 100)
+	old := m.Snapshot()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for i := 0; i < 1000; i++ {
+			m.SetLimits(b)
+			m.SetLimits(a)
+		}
+	}()
+	for i := 0; i < 1000; i++ {
+		s := m.Snapshot()
+		if !(s.Max == 1 && s.MaxSessions == 2 && s.QueueWaitSeconds == 0 || s.Max == 3 && s.MaxSessions == 4 && s.QueueWaitSeconds == 5) {
+			t.Fatalf("mixed limits: %+v", s.Node)
+		}
+		if !m.Slots.Take() || !m.Sessions.Take() {
+			t.Fatal("empty gate blocked")
+		}
+		m.Slots.Release()
+		m.Sessions.Release()
+	}
+	<-done
+	if old.Max != 1 || old.MaxSessions != 2 || old.QueueWaitSeconds != 0 {
+		t.Fatal("mutated older sample")
+	}
+}
+
+func TestHostMetricsWhenWorkerUnavailable(t *testing.T) {
+	m := new(Meter)
+	s := &Snapshot{History: []Sample{{At: 1}}}
+	s.HostCPU, s.MemoryPct = 42, 55
+	s.MemoryUsed, s.MemoryTotal = 17600, 32000
+	s.measure()
+	m.cache.Store(s)
+	w := httptest.NewRecorder()
+	m.Metrics(w, nil)
+	data := w.Body.String()
+	if !strings.Contains(data, "host_cpu_usage_percent 42\n") || !strings.Contains(data, "host_memory_usage_percent 55\n") || strings.Contains(data, "service_pressure_percent") {
+		t.Fatal(data)
+	}
+}

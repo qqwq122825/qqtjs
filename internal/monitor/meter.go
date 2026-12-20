@@ -19,21 +19,19 @@ import (
 
 type Gate struct {
 	n     atomic.Int64
-	Limit int64
+	limit func() int
 }
 
 func (g *Gate) Used() int64 { return g.n.Load() }
 
-// Limit == 0 is accounting only; no admission decision or waiting.
+// The limit function is bound once. Resizing never replaces the in-use counter.
 func (g *Gate) Take() bool {
-	if g.Limit == 0 {
-		g.n.Add(1)
-		return true
-	}
 	for {
 		n := g.n.Load()
-		if n >= g.Limit {
-			return false
+		if g.limit != nil {
+			if limit := g.limit(); limit > 0 && n >= int64(limit) {
+				return false
+			}
 		}
 		if g.n.CompareAndSwap(n, n+1) {
 			return true
@@ -44,7 +42,39 @@ func (g *Gate) Release() { g.n.Add(-1) }
 
 var upperUS = [...]int64{25, 50, 75, 100, 150, 200, 250, 300, 400, 500, 750, 1000, 1500, 2000, 3000, 4000, 5000, 7500, 10000, 15000, 20000, 30000, 40000, 50000, 75000, 100000, 150000, 200000, 300000, 500000, 750000, 1000000, 1500000, 2000000, 3000000, 5000000, 10000000, 30000000, 60000000}
 
+// Limits is published as one immutable value, including the queue budget.
+type Limits struct {
+	Slots, Sessions int
+	WSVMs           int
+	VM              VMBudget
+	QueueWait       time.Duration
+}
+
+func NewMeter(l Limits, connections int) *Meter {
+	m := &Meter{}
+	m.SetLimits(l)
+	m.Slots.limit = func() int { return m.Limits().Slots }
+	m.Sessions.limit = func() int { return m.Limits().Sessions }
+	m.Connections.limit = func() int { return connections }
+	return m
+}
+
+func (m *Meter) SetLimits(l Limits) {
+	m.vm.Lock()
+	m.limits.Store(&l)
+	m.vm.Unlock()
+}
+func (m *Meter) Limits() Limits {
+	if l := m.limits.Load(); l != nil {
+		return *l
+	}
+	return Limits{}
+}
+
 type Meter struct {
+	posts                                                                    recentPosts
+	vm                                                                       vmState
+	limits                                                                   atomic.Pointer[Limits]
 	Denied                                                                   atomic.Int64
 	Single                                                                   bool
 	Local429, Peer429                                                        atomic.Int64
@@ -148,6 +178,7 @@ type Sample struct {
 	RSS       int64   `json:"rss_bytes"`
 }
 type Node struct {
+	VMStats
 	Denied         int64   `json:"ip_denied_total"`
 	MaxConnections int64   `json:"max_connections"`
 	Cores          int     `json:"go_procs"`
@@ -159,27 +190,49 @@ type Node struct {
 	HTTPP95        float64 `json:"http_p95_ms"`
 	HTTPP99        float64 `json:"http_p99_ms"`
 	Sample
-	Totals      Totals  `json:"totals"`
-	Max         int64   `json:"limit"`
-	Sessions    int64   `json:"sessions"`
-	MaxSessions int64   `json:"max_sessions"`
-	Connections int64   `json:"connections"`
-	FD          int     `json:"fd"`
-	Goroutines  int     `json:"goroutines"`
-	CPUSeconds  float64 `json:"cpu_seconds"`
+	Totals           Totals  `json:"totals"`
+	Max              int64   `json:"limit"`
+	QueueWaitSeconds float64 `json:"queue_wait_seconds"`
+	Sessions         int64   `json:"sessions"`
+	MaxSessions      int64   `json:"max_sessions"`
+	Connections      int64   `json:"connections"`
+	FD               int     `json:"fd"`
+	Goroutines       int     `json:"goroutines"`
+	CPUSeconds       float64 `json:"cpu_seconds"`
 }
 type Snapshot struct {
-	MemoryTotal uint64  `json:"host_memory_total_bytes"`
-	MemoryUsed  uint64  `json:"host_memory_used_bytes"`
-	Single      bool    `json:"single"`
-	Reason      string  `json:"pressure_reason"`
-	ServiceCPU  float64 `json:"service_cpu_pct"`
+	PostTiming  *PostTiming `json:"post_timing,omitempty"`
+	MemoryTotal uint64      `json:"host_memory_total_bytes"`
+	MemoryUsed  uint64      `json:"host_memory_used_bytes"`
+	Single      bool        `json:"single"`
+	Reason      string      `json:"pressure_reason"`
+	ServiceCPU  float64     `json:"service_cpu_pct"`
 	Node
 	Worker  *Node    `json:"worker,omitempty"`
 	History []Sample `json:"history,omitempty"`
 }
 
-func (m *Meter) Snapshot() *Snapshot { return m.cache.Load() }
+func (m *Meter) fillLimits(n *Node) {
+	l := m.Limits()
+	n.VMStats = m.VMStats()
+	n.VMStats.Max = l.WSVMs
+	n.Max, n.MaxSessions = int64(l.Slots), int64(l.Sessions)
+	n.QueueWaitSeconds = l.QueueWait.Seconds()
+	if m.Connections.limit != nil {
+		n.MaxConnections = int64(m.Connections.limit())
+	}
+}
+
+// Return current limits even between samples. Never mutate the shared snapshot.
+func (m *Meter) Snapshot() *Snapshot {
+	var s Snapshot
+	if cached := m.cache.Load(); cached != nil {
+		s = *cached
+	}
+	m.fillLimits(&s.Node)
+	s.PostTiming = m.posts.snapshot()
+	return &s
+}
 func (m *Meter) Stats(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
@@ -189,18 +242,23 @@ func (m *Meter) Metrics(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
 	s := m.Snapshot()
 	t := s.Totals
+	s.VMStats.writeMetrics(w)
+	s.PostTiming.writeMetrics(w)
+	fmt.Fprintf(w, "service_queue_wait_seconds %g\n", s.QueueWaitSeconds)
 	fmt.Fprintf(w, "service_ip_denied_total %d\n", s.Denied)
 	fmt.Fprintf(w, "service_requests_total %d\nservice_success_total %d\nservice_post_total %d\nservice_ws_total %d\nservice_429_total %d\nservice_5xx_total %d\nservice_other_4xx_total %d\nservice_timeout_total %d\n", t.Requests, t.Success, t.Post, t.WS, t.Rejected, t.Failed, t.Other4, t.Timeouts)
 	fmt.Fprintf(w, "service_inflight %d\nservice_limit %d\nservice_qps %g\nservice_p50_ms %g\nservice_p95_ms %g\nservice_p99_ms %g\nprocess_cpu_seconds_total %g\nprocess_resident_memory_bytes %d\nprocess_open_fds %d\ngo_goroutines %d\n", m.Slots.Used(), s.Max, s.QPS, s.P50, s.P95, s.P99, s.CPUSeconds, s.RSS, s.FD, s.Goroutines)
-	fmt.Fprintf(w, "service_get_total %d\nservice_ws_sessions %d\nservice_ws_limit %d\nservice_http_qps %g\nservice_ws_qps %g\n", t.Get, m.Sessions.Used(), m.Sessions.Limit, s.HTTPQPS, s.WSQPS)
+	fmt.Fprintf(w, "service_get_total %d\nservice_ws_sessions %d\nservice_ws_limit %d\nservice_http_qps %g\nservice_ws_qps %g\n", t.Get, m.Sessions.Used(), s.MaxSessions, s.HTTPQPS, s.WSQPS)
 	fmt.Fprintf(w, "service_local_429_total %d\nservice_upstream_429_total %d\nservice_go_procs %d\n", m.Local429.Load(), m.Peer429.Load(), s.Cores)
-	if s.Single || s.Worker != nil {
+	if s.Single || s.Worker != nil || len(s.History) > 0 {
 		if s.HostCPU >= 0 {
 			fmt.Fprintf(w, "host_cpu_usage_percent %g\n", s.HostCPU)
 		}
 		if s.MemoryPct >= 0 {
 			fmt.Fprintf(w, "host_memory_usage_percent %g\nhost_memory_used_bytes %d\nhost_memory_total_bytes %d\n", s.MemoryPct, s.MemoryUsed, s.MemoryTotal)
 		}
+	}
+	if s.Single || s.Worker != nil {
 		fmt.Fprintf(w, "service_pressure_percent %d\n", s.Pressure)
 	}
 	fmt.Fprintln(w, "# TYPE service_duration_seconds histogram")
@@ -275,7 +333,8 @@ func quantiles(hist *[len(upperUS)]atomic.Int64) (float64, float64, float64) {
 // Start publishes immutable snapshots; a slow or absent Worker never blocks admission.
 func (m *Meter) Start(ctx context.Context, fetch func(context.Context) *Node) {
 	last := time.Now()
-	prev := &Snapshot{Node: Node{Cores: runtime.GOMAXPROCS(0), Local429: m.Local429.Load(), Peer429: m.Peer429.Load(), Max: m.Slots.Limit, MaxSessions: m.Sessions.Limit, CPUSeconds: processTime(), FD: -1, Sample: Sample{At: last.Unix(), RSS: -1}}}
+	prev := &Snapshot{Node: Node{Cores: runtime.GOMAXPROCS(0), Local429: m.Local429.Load(), Peer429: m.Peer429.Load(), CPUSeconds: processTime(), FD: -1, Sample: Sample{At: last.Unix(), RSS: -1}}}
+	m.fillLimits(&prev.Node)
 	prev.Single = m.Single
 	prev.HostCPU = -1
 	prev.MemoryPct = -1
@@ -297,11 +356,11 @@ func (m *Meter) Start(ctx context.Context, fetch func(context.Context) *Node) {
 			last = now
 			t := m.totals()
 			n := t.Requests - prev.Totals.Requests
-			s := &Snapshot{Node: Node{Cores: runtime.GOMAXPROCS(0), Local429: m.Local429.Load(), Peer429: m.Peer429.Load(), Max: m.Slots.Limit, MaxSessions: m.Sessions.Limit, Totals: t, CPUSeconds: processTime(), Sessions: m.Sessions.Used(), Connections: m.Connections.Used(), Goroutines: runtime.NumGoroutine()}}
+			s := &Snapshot{Node: Node{Cores: runtime.GOMAXPROCS(0), Local429: m.Local429.Load(), Peer429: m.Peer429.Load(), Totals: t, CPUSeconds: processTime(), Sessions: m.Sessions.Used(), Connections: m.Connections.Used(), Goroutines: runtime.NumGoroutine()}}
 			s.Single = m.Single
 			s.Denied = m.Denied.Load()
 			s.Window = s.Node.delta(&prev.Node)
-			s.MaxConnections = m.Connections.Limit
+			m.fillLimits(&s.Node)
 			s.At = now.Unix()
 			s.InFlight = m.Slots.Used()
 			s.CPU = (s.CPUSeconds - prev.CPUSeconds) * 100 / dur
@@ -318,12 +377,15 @@ func (m *Meter) Start(ctx context.Context, fetch func(context.Context) *Node) {
 			s.HTTPQPS = float64(t.Post+t.Get-prev.Totals.Post-prev.Totals.Get) / dur
 			s.WSQPS = float64(t.WS-prev.Totals.WS) / dur
 			s.RSS, s.FD = resources()
+			if m.Single {
+				m.sampleCosts(s.RSS)
+			}
 			if fetch != nil {
 				s.Worker = fetch(ctx)
 			}
 			if m.Single || fetch != nil {
 				hostClock = s.host(hostClock)
-				s.measure(s.Local429 > prev.Local429 || s.Peer429 > prev.Peer429)
+				s.measure()
 				history := prev.History
 				if len(history) >= 60 {
 					history = history[1:]

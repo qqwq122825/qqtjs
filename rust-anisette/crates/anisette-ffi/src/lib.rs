@@ -172,8 +172,38 @@ pub extern "C" fn anisette_headers(body: *const u8, len: usize) -> *mut c_char {
     cstr(out.unwrap_or_else(|_| error_json("internal error")))
 }
 
+// Only this small holder survives the first exchange. The protocol validates the
+// start message before calling start; no native allocation for malformed input.
+struct Deferred<B: ProvisioningContext> {
+    id: [u8; 16],
+    open: fn([u8; 16]) -> Result<B, B::Error>,
+    active: Option<B>,
+}
+
+impl<B: ProvisioningContext> ProvisioningContext for Deferred<B> {
+    type Error = B::Error;
+
+    fn start(&mut self, input: &[u8]) -> Result<Vec<u8>, Self::Error> {
+        let device = self.active.insert((self.open)(self.id)?);
+        device.start(input)
+    }
+
+    fn finish(&mut self, ptm: &[u8], tk: &[u8], routing: Option<u64>) -> Result<Vec<u8>, Self::Error> {
+        // Session only transitions to End after start succeeds.
+        self.active.as_mut().expect("finish before start").finish(ptm, tk, routing)
+    }
+
+    fn cancel(&mut self) {
+        if let Some(device) = self.active.as_mut() {
+            device.cancel();
+        }
+    }
+}
+
+type WSDevice = Deferred<Device>;
+
 pub struct SessionHandle {
-    inner: Session<Device>,
+    inner: Session<WSDevice>,
 }
 
 #[no_mangle]
@@ -182,13 +212,20 @@ pub extern "C" fn anisette_session_new() -> *mut c_void {
         return ptr::null_mut();
     }
     Box::into_raw(Box::new(SessionHandle {
-        inner: Session::<Device>::new(),
+        inner: Session::<WSDevice>::new(),
     })) as *mut c_void
+}
+
+// New Go code must not silently link an older archive that allocates before
+// the admission check. Keep the old entry point for existing callers.
+#[no_mangle]
+pub extern "C" fn anisette_session_new_deferred() -> *mut c_void {
+    anisette_session_new()
 }
 
 #[no_mangle]
 pub extern "C" fn anisette_session_initial(_h: *mut c_void) -> *mut c_char {
-    cstr(Session::<Device>::initial_message().to_string())
+    cstr(Session::<WSDevice>::initial_message().to_string())
 }
 
 #[no_mangle]
@@ -203,7 +240,13 @@ pub extern "C" fn anisette_session_step(h: *mut c_void, body: *const u8, len: us
         } else {
             unsafe { slice::from_raw_parts(body, len) }
         };
-        handle.inner.receive(bytes, |id| Device::open(id.bytes(), None))
+        handle.inner.receive::<_, ()>(bytes, |id| {
+            Ok(WSDevice {
+                id: id.bytes(),
+                open: |id| Device::open(id, None),
+                active: None,
+            })
+        })
     }));
     match out {
         Ok(Some(v)) => cstr(v.to_string()),
@@ -226,5 +269,63 @@ pub extern "C" fn anisette_session_free(h: *mut c_void) {
         unsafe {
             drop(Box::from_raw(h as *mut SessionHandle));
         }
+    }
+}
+
+#[cfg(test)]
+mod lazy_tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+
+    static LIVE: AtomicUsize = AtomicUsize::new(0);
+    static OPENS: AtomicUsize = AtomicUsize::new(0);
+    static CANCELS: AtomicUsize = AtomicUsize::new(0);
+
+    struct Fake;
+    impl Drop for Fake {
+        fn drop(&mut self) {
+            LIVE.fetch_sub(1, SeqCst);
+        }
+    }
+    impl ProvisioningContext for Fake {
+        type Error = ();
+        fn start(&mut self, _: &[u8]) -> Result<Vec<u8>, ()> { Ok(vec![1]) }
+        fn finish(&mut self, _: &[u8], _: &[u8], _: Option<u64>) -> Result<Vec<u8>, ()> {
+            Ok(vec![1])
+        }
+        fn cancel(&mut self) { CANCELS.fetch_add(1, SeqCst); }
+    }
+
+    fn begin() -> Session<Deferred<Fake>> {
+        let mut s = Session::new();
+        let r = s.receive::<_, ()>(br#"{"identifier":"ABEiM0RVZneImaq7zN3u/w=="}"#, |id| {
+            Ok(Deferred { id: id.bytes(), active: None, open: |_| {
+                OPENS.fetch_add(1, SeqCst);
+                LIVE.fetch_add(1, SeqCst);
+                Ok(Fake)
+            }})
+        }).unwrap();
+        assert_eq!(r["result"], "GiveStartProvisioningData");
+        s
+    }
+
+    #[test]
+    fn identifier_is_lightweight_and_backend_follows_pending_lifetime() {
+        let mut sessions: Vec<_> = (0..1024).map(|_| begin()).collect();
+        sessions[0].receive::<_, ()>(b"{}", |_| unreachable!()).unwrap();
+        assert!(sessions[0].is_closed());
+        assert_eq!(OPENS.load(SeqCst), 0);
+        println!("identifier=1024 invalid_start=1 opens=0");
+        for s in &mut sessions[1..=2] {
+            s.receive::<_, ()>(br#"{"spim":"cw=="}"#, |_| unreachable!()).unwrap();
+        }
+        assert_eq!(LIVE.load(SeqCst), 2);
+        sessions[1].receive::<_, ()>(br#"{"ptm":"cA==","tk":"dA=="}"#, |_| unreachable!()).unwrap();
+        assert_eq!(LIVE.load(SeqCst), 1);
+        sessions[2].timeout().unwrap();
+        assert_eq!(LIVE.load(SeqCst), 0);
+        assert_eq!(CANCELS.load(SeqCst), 1);
+        assert_eq!(OPENS.load(SeqCst), 2);
+        println!("start=2 after_finish=1 after_timeout=0 cancellations=1");
     }
 }

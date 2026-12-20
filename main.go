@@ -35,6 +35,7 @@ func main() {
 	app.Permit = ui.Permit
 	mux := app.Mux(ui.Protect)
 	ui.Register(mux)
+	ui.RegisterLimits(mux, app, flag.CommandLine)
 	log.Printf("single process, worker=%s, /panel on same port", worker.Name)
 	app.Run(mux, nil)
 }

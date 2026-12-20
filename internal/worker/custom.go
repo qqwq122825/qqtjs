@@ -9,9 +9,11 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"net/http"
+	"time"
 
 	"github.com/gorilla/websocket"
 
+	"qqtjs/internal/monitor"
 	"qqtjs/internal/transport"
 )
 
@@ -19,8 +21,10 @@ const Name = "custom"
 
 type Worker struct{}
 type session struct {
-	eng engineSession
-	d   *transport.Dialogue
+	srv               *transport.Server
+	wantStart, leased bool
+	eng               engineSession
+	d                 *transport.Dialogue
 }
 
 func New() transport.Backend { return Worker{} }
@@ -45,11 +49,13 @@ func (w Worker) HTTP(ctx context.Context, method string, raw []byte) transport.R
 		if err := ctx.Err(); err != nil {
 			return transport.Fail(http.StatusGatewayTimeout, "timeout")
 		}
-		b, err := engineHeaders(raw)
+		var b []byte
+		var err error
+		timing := monitor.TimeCompute(func() { b, err = engineHeaders(raw) })
 		if err != nil {
 			return engineUnavailable()
 		}
-		return transport.Reply{Status: http.StatusOK, Body: b}
+		return transport.Reply{Status: http.StatusOK, Body: b, Compute: timing}
 	default:
 		return transport.Fail(http.StatusMethodNotAllowed, "method_not_allowed")
 	}
@@ -76,7 +82,8 @@ func (w Worker) Open(ctx context.Context) (transport.Session, int) {
 }
 
 func (s *session) Serve(srv *transport.Server, c *websocket.Conn) {
-	defer s.eng.Close()
+	s.srv = srv
+	defer s.closeEngine()
 	s.d.Serve(srv, c)
 }
 
@@ -84,8 +91,20 @@ func (s *session) Close() {
 	if s.d != nil {
 		s.d.Close()
 	}
+	s.closeEngine()
+}
+
+// Only the synchronous exchange owner can close a handle. On disconnect or
+// timeout, cleanup (including native cancellation) precedes capacity release.
+func (s *session) closeEngine() {
 	if s.eng != nil {
 		s.eng.Close()
+		s.eng = nil
+	}
+	if s.leased {
+		s.srv.Meter.EndWS()
+		s.leased = false
+		s.d.PendingVM = false
 	}
 }
 
@@ -93,7 +112,29 @@ func (s *session) exchange(ctx context.Context, raw []byte) transport.Reply {
 	if err := ctx.Err(); err != nil {
 		return transport.Fail(http.StatusGatewayTimeout, "timeout")
 	}
+	// The first nonterminal reply asks for start. A second nonterminal
+	// reply is waiting for finish, which must use the same reservation.
+	starting := s.wantStart
+	if starting {
+		if !s.srv.Meter.BeginWS() {
+			s.srv.Meter.Local429.Add(1)
+			return transport.Fail(http.StatusTooManyRequests, "ws_vm_busy")
+		}
+		s.leased = true
+		s.wantStart = false
+		s.d.StepTimeout = 0
+		before := time.Now()
+		defer func() { s.srv.Meter.Started(time.Since(before), ctx.Err() == context.DeadlineExceeded) }()
+	}
 	reply, closed := s.eng.Step(raw)
+	if closed || reply == nil {
+		s.closeEngine()
+	} else if starting {
+		s.d.PendingVM = true
+	} else if !s.leased {
+		s.wantStart = true
+		s.d.StepTimeout = s.srv.WSStartTimeout
+	}
 	if reply == nil {
 		return transport.Fail(http.StatusBadGateway, "engine_closed")
 	}

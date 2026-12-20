@@ -12,7 +12,7 @@ char* anisette_headers(const unsigned char* body, size_t len);
 int anisette_init(const char* path);
 void anisette_free(char* p);
 
-void* anisette_session_new(void);
+void* anisette_session_new_deferred(void);
 char* anisette_session_initial(void* h);
 char* anisette_session_step(void* h, const unsigned char* body, size_t len);
 int anisette_session_closed(void* h);
@@ -93,7 +93,7 @@ func engineOpen() (engineSession, error) {
 	if err := engineInit(); err != nil {
 		return nil, err
 	}
-	h := C.anisette_session_new()
+	h := C.anisette_session_new_deferred()
 	if h == nil {
 		return nil, errors.New("session create failed")
 	}
