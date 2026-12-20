@@ -119,6 +119,26 @@ body:has(#settingsDialog[open]){overflow:hidden}
 #postToggle input{margin:0;width:16px;height:16px;accent-color:var(--mint)}
 #vitals.singleMetric{grid-template-columns:1fr}
 #vitals.noTrend svg,#vitals.noTrend .bar{display:none}
+#wsPanel{padding:18px 24px}
+#wsPanel dl{margin:0;display:grid;gap:10px 16px}
+#wsPanel dt{color:#b3c3d7;font-size:13px}
+#wsPanel dd{margin:0;font-weight:600;overflow-wrap:anywhere}
+.wsNow{grid-template-columns:1.15fr 1fr 1fr 1.4fr}
+.wsNow div{min-width:0;container-type:inline-size}
+.wsNow dd{font-size:clamp(18px,2.2vw,22px);line-height:40px}
+#wsQps{font-size:clamp(12px,8.8cqw,22px)}
+#wsSessions{font-size:clamp(20px,16cqw,32px);color:var(--mint);letter-spacing:-.02em}
+.wsRejects{border-top:1px solid var(--line);margin-top:12px;padding-top:12px;display:flex;align-items:baseline;gap:22px}
+.wsRejects h2{font-size:14px;flex-shrink:0}
+.wsRejects dl{flex:1;grid-template-columns:repeat(5,auto);justify-content:space-between}
+.wsRejects div{display:flex;gap:7px;align-items:baseline}
+@media(max-width:760px){
+ #wsPanel{padding:14px}
+ .wsNow,.wsRejects dl{grid-template-columns:repeat(2,minmax(0,1fr))}
+ .wsNow dd{line-height:32px}
+ .wsRejects{display:block}
+ .wsRejects h2{margin-bottom:8px}
+}
 #postPanel{padding:20px 24px}
 #postPanel h2{font-weight:600}
 .postValues{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:13px 20px;margin:16px 0}
@@ -157,6 +177,22 @@ body:has(#settingsDialog[open]){overflow:hidden}
 <div class="bar"><span>−60 秒</span><span>现在</span></div>
 </article>
 </div>
+<section id="wsPanel" aria-label="WebSocket 连接概览">
+<dl class="wsNow">
+<div><dt>WS 连接</dt><dd id="wsSessions">—</dd></div>
+<div><dt>本页近 60 秒连接峰值</dt><dd id="wsPeak">—</dd></div>
+<div><dt>WS 驻留 VM</dt><dd id="wsVMs">—</dd></div>
+<div><dt>WS 消息/s</dt><dd id="wsQps">—</dd></div>
+</dl>
+<div class="wsRejects"><h2>累计拒绝</h2>
+<dl>
+<div><dt>会话满</dt><dd id="wsSessionsRejected">—</dd></div>
+<div><dt>WS 启动并发满</dt><dd id="wsStartRejected">—</dd></div>
+<div><dt>驻留 VM 满</dt><dd id="wsVMRejected">—</dd></div>
+<div><dt>VM 预算不足</dt><dd id="vmBudgetRejected">—</dd></div>
+<div><dt>计算槽满</dt><dd id="slotsRejected">—</dd></div>
+</dl></div>
+</section>
 <section id="postPanel" hidden>
 <div class="bar"><h2>POST 计算耗时</h2><small id="postAt">暂无计算记录</small></div>
 <dl class="postValues">
@@ -327,6 +363,29 @@ $('displayBox').onchange=()=>{
  try{localStorage.setItem(displayKey,JSON.stringify(display));set('displayStatus','已保存在当前浏览器，不修改服务器配置。')}
  catch{set('displayStatus','浏览器存储不可用，本次修改仅在当前页面生效。')}
 };
+const wsValid=v=>Number.isFinite(v)&&v>=0;
+const wsNumber=v=>wsValid(v)?v:'—';
+function wsPair(current,limit){
+ if(!wsValid(current)&&!wsValid(limit))return '—';
+ return wsNumber(current)+' / '+wsNumber(limit);
+}
+// Stats history omits sessions. Key by sample time so redraws never extend the peak.
+const wsSamples=new Map();
+function wsValues(d){
+ if(wsValid(d?.sessions)){
+  for(const at of wsSamples.keys())if(at<=d.at-60||at>d.at)wsSamples.delete(at);
+  wsSamples.set(d.at,d.sessions);
+  set('wsPeak',Math.max(...wsSamples.values()));
+ }else set('wsPeak','—');
+ set('wsSessions',wsPair(d?.sessions,d?.max_sessions));
+ set('wsVMs',wsPair(d?.ws_vms_live,d?.ws_vms));
+ set('wsQps',wsNumber(d?.ws_qps));
+ set('wsSessionsRejected',wsNumber(d?.sessions_rejected_total));
+ set('wsStartRejected',wsNumber(d?.ws_start_rejected_total));
+ set('wsVMRejected',wsNumber(d?.ws_vm_rejected_total));
+ set('vmBudgetRejected',wsNumber(d?.vm_budget_rejected_total));
+ set('slotsRejected',wsNumber(d?.slots_rejected_total));
+}
 function postValues(d){
  const t=d?.post_timing;
  $('postPanel').hidden=!display.post||(!d?.single&&!t);
@@ -364,6 +423,7 @@ function resource(id,line,value,points,key,at){
 }
 function show(d){
  latest=d;
+ wsValues(d);
  postValues(d);
  const points=(d?.history||[]).filter(p=>p.at>d.at-(display.trend||60)&&p.at<=d.at);
  resource('hostCPU','cpuLine',d?.host_cpu_pct,points,'host_cpu_pct',d?.at);
@@ -565,7 +625,9 @@ async function tick(){
  set('flight',usage(d),busy);set('slots',d.single?'单进程 · '+d.go_procs+' 核 · 等待 '+d.queue_wait_seconds+' 秒':w?'Worker '+w.inflight+' / '+w.limit+' 槽':'Worker 无采样');
  set('p99',d.qps?fmt(d.p99_ms,2):'—',slow);set('lat',d.qps?'p50 '+fmt(d.p50_ms,2)+' · p95 '+fmt(d.p95_ms,2):'暂无请求');
  set('rates',pct(d.rate_429)+' / '+pct(d.rate_5xx),err);set('errors',d.single?'计算拒载 '+d.local_429:'429 累计：网关 '+d.local_429+' · Worker '+d.upstream_429);
- set('protocol','HTTP '+fmt(d.http_qps)+' QPS · p50 / 95 / 99 = '+[d.http_p50_ms,d.http_p95_ms,d.http_p99_ms].map(v=>fmt(v,2)).join(' / ')+' ms · WS '+fmt(d.ws_qps)+' 消息/s · 会话 '+d.sessions+' / '+(d.max_sessions||'不限流')+(d.single?' · 驻留 VM '+d.ws_vms_live+' / '+d.ws_vms:''));
+ const sessions=d.max_sessions===0?wsNumber(d.sessions)+' / 不限流':wsPair(d.sessions,d.max_sessions);
+ const wsRate=wsValid(d.ws_qps)?fmt(d.ws_qps):'—';
+ set('protocol','HTTP '+fmt(d.http_qps)+' QPS · p50 / 95 / 99 = '+[d.http_p50_ms,d.http_p95_ms,d.http_p99_ms].map(v=>fmt(v,2)).join(' / ')+' ms · WS '+wsRate+' 消息/s · 会话 '+sessions+(d.single?' · 驻留 VM '+wsPair(d.ws_vms_live,d.ws_vms):''));
  set('count','共 '+t.requests+' · POST '+t.post+' · GET '+t.get+' · WS '+t.ws+' · 其他 4xx '+t.other_4xx+' · 5xx '+t.failed+' · 超时 '+t.timeouts);
  $('nodes').replaceChildren();row(d.single?'服务':'网关',d);if(!d.single)row('Worker',w);
  chart(d.history||[]);
