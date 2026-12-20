@@ -6,11 +6,10 @@ import (
 	"flag"
 	"log"
 	"os"
-	"reception/internal/compute"
-	"reception/internal/kernel"
-	"reception/internal/load"
-	"reception/internal/panel"
-	"reception/internal/transport"
+	"qqtjs/internal/load"
+	"qqtjs/internal/panel"
+	"qqtjs/internal/transport"
+	"qqtjs/internal/worker"
 )
 
 var defaultHost = "127.0.0.1"
@@ -30,12 +29,12 @@ func main() {
 	if err := c.Validate(false); err != nil {
 		log.Fatal(err)
 	}
-	app := transport.New(*c, compute.Worker{Name: kernel.Name, Run: kernel.Run})
+	app := transport.New(*c, worker.New())
 	app.Meter.Single = true
 	ui := panel.New()
 	app.Permit = ui.Permit
 	mux := app.Mux(ui.Protect)
 	ui.Register(mux)
-	log.Printf("single process, kernel=%s, /panel on same port", kernel.Name)
+	log.Printf("single process, worker=%s, /panel on same port", worker.Name)
 	app.Run(mux, nil)
 }

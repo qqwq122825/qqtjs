@@ -2,9 +2,9 @@
 
 当前实现以需求方最后指定的 S1 → F1 → S2 → F2 → S3、扁平 POST、GET 为准。以下都是测试字段和合成数据，没有身份、凭证、设备或结算含义。仅面向隔离环境。数值示例为随附验收实测；大小、时限和取值范围是协议配置，不是吞吐结论。
 
-## 单进程与双进程
+## 单进程（默认）与双进程（历史/联调）
 
-宝塔版 main.go 在同一进程内直接注入 compute.Worker，不开 8081；使用相同的 HTTP/WS 路径和字段。网关字节中继只涉及原双进程部署。单进程和双进程网关的 /panel、/api/stats、/metrics 都受面板密码保护；双进程 Worker 的内部采样接口仅供本机网关使用。根程序默认运行 Go 内核 internal/kernel/reference.go:Run，可选 Rust 内核 rust-worker/lib.rs:work_block。压测入口为同一程序的 bench 子命令，不是 HTTP 暴露的远程发压接口。
+宝塔版 main.go 在同一进程内通过 worker.New() 注入后端（默认 compute.Worker），不开 8081；使用相同的 HTTP/WS 路径和字段。网关字节中继只涉及原双进程部署。单进程和双进程网关的 /panel、/api/stats、/metrics 都受面板密码保护；双进程 Worker 的内部采样接口仅供本机网关使用。根程序默认运行 Go 内核 internal/kernel/reference.go:Run，可选 Rust 内核 rust-worker/lib.rs:work_block。压测入口为同一程序的 bench 子命令，不是 HTTP 暴露的远程发压接口。
 
 ## 1. 固定传输边界
 
@@ -14,7 +14,10 @@
 | GET /v3/client_info | 一次无 body 请求，一次 JSON 响应。 |
 | GET /v3/provisioning_session（升级） | WebSocket UTF-8 文本；服务端先说话。每条前端连接固定一条后端连接。 |
 | GET /healthz | 返回 200，进程存活。不是依赖就绪承诺。 |
-| GET /api/stats | 返回进程只读采样。压力面板使用，不经过计算路径。 |
+| GET /api/stats | 只读 JSON 采样，单文件版和网关需先登录面板。 |
+| GET /metrics | Prometheus 指标，单文件版和网关需先登录面板。 |
+
+管理端点不是业务转发路径。浏览器在同一来源登录 `/panel` 后再查看统计；程序先 `POST /panel/login`，表单字段 `password`，收到 303 后携 Cookie 读取。已配置密码、来源允许但缺少 Cookie 时返回 `401 login required`。见 [README 登录示例](README.md#查看统计先登录面板)。历史模式 Worker 自身的内部采样只供本机网关使用，不向公网开放。
 
 POST 请求和 HTTP 响应的 **body 字节**、WS 每条完整文本消息的 **payload 字节** 在网关不作 JSON 解析、改写、排序或封装。HTTP 只转发约定方法、路径和 body，不透传任意请求头、查询串或 Cookie。传输头由每一跳生成；HTTP 成功和错误都设置 Cache-Control: no-store。WS 帧分片边界、掩码、ping/pong 按每一跳处理，不能把帧头当作应用数据。网关不生成 S1，不保留计算状态，不尝试重放。
 
@@ -83,15 +86,33 @@ result = (x + y) mod M            # 完成所有轮次后
 - WS 升级后不发送伪造的 HTTP 响应：正常 1000，退出 1001，二进制 1003，字段/顺序/空闲不合规 1008，超长 1009，依赖错误 1011，过载 1013（reason: retry_after=1，统计为 429），步超时 4004（统计为 504）。不能透明恢复或静默重放。
 - 统计以完成的 HTTP 调用与 WS 客户端消息为单位；S1、握手、控制帧和面板请求不是计算请求。每进程 local_429 表示本地拒绝，upstream_429 表示收到后端拒绝，两项也包含握手拒绝，不能再和 totals.rejected 累加。面板每秒取一次 Worker 的 /api/stats，主要字段为 at（Unix 秒）、limit、inflight、sessions、max_sessions、avg_ms、cpu_pct、rss_bytes、goroutines、connections、fd、go_procs。无采样显示不可用，不阻塞计算。
 
-## 4. 唯一替换边界
+## 4. Worker 替换边界
 
-| 需求方后续替换点 | 本版文件 / 符号 |
+**只改 [internal/worker/custom.go](internal/worker/custom.go) 中的实现。** 默认占位版和自定义版通过互斥的 Go 构建标签选择。单文件入口和独立 Worker 入口都调用 `worker.New()`；无需改入口、网关或启动脚本。
+
+| 归属 | 文件 / 符号 | 冻结后怎么处理 |
+|---|---|---|
+| 自定义实现 | `internal/worker/custom.go` → `Worker.HTTP`、`Worker.Open`、`session.exchange` 和单连接状态 | 唯一预留的实现区。可在这里定义自己的协议类型，不在基础设施里解析业务字段。 |
+| 保留的占位实现 | `internal/worker/mock.go`、`internal/compute/protocol.go`、`internal/kernel/`、`rust-worker/`、`alt-worker/` | 保持不动，作为回归和压测对照。Rust 标签只替换占位计算内核。 |
+| 入口与传输 | `main.go`、`mock-worker/main.go`、`internal/transport/`、`gateway/` | 固定路径、HTTP/WS 封装、超时、连接、槽位、取消、关闭码和转发；不写业务。 |
+| 运维与压测 | `internal/panel/`、`internal/monitor/`、`internal/load/`、`bench/main.go`、`run.sh`、`accept.sh` | 保持不动。测试数据发生变化时另给 `-scenario` 指定 JSON 文件，不修改驱动或覆盖默认夹具。 |
+
+### 4.1 三个实现点
+
+1. `Worker.HTTP(ctx, method, raw) transport.Reply`：处理一次 GET 或 POST；返回状态码和已编码响应 body。不要持有跨请求可变会话状态。
+2. `Worker.Open(ctx) (transport.Session, int)`：在 WS 升级**前**调用；失败返回 `nil, HTTP错误码`。成功时为每个连接创建独立的 `session`，把首帧交给 `transport.Dialogue.Hello`，将 `Next` 绑定到该连接的 `session.exchange`，并返回状态 0。
+3. `(*session).exchange(ctx, raw) transport.Reply`：一条客户端业务消息对应一次调用；只在当前对象保留下一步所需状态，最后一条成功响应设 `End=true`。遵守 ctx 取消和超时；不要自己接管套接字、重新计数或重复关闭连接。
+
+### 4.2 切换、验证与退回
+
+| 构建命令（仓库根目录） | 用途 |
 |---|---|
-| POST 取头的字段映射、GET 返回值 | internal/compute/protocol.go → Worker.HTTP，分别替换 POST 和 GET 分支 |
-| WS 计算/结算、首帧、跨步上下文 | 同文件 Worker.Open、session、session.exchange；状态只属于本条连接 |
-| 占位 CPU 内核 | mock-worker/main.go → run；alt-worker/main.go → blocks 是第二份实现 |
-| 整个 Worker 进程 | 按上述 HTTP/WS、关闭码和采样契约独立实现；同址替换，或设置 WORKER_URL 后启动 |
+| `go build -o bin/qqtjs .` | 默认占位版，保留第 2 节的字段、序列和确定性结果。 |
+| `go build -tags customworker -o bin/qqtjs-custom .` | 选择预留实现，启动时使用另一空闲端口，例如 `bin/qqtjs-custom -listen 127.0.0.1:18090`。 |
+| `go build -tags customworker -o bin/qqtjs-custom-worker ./mock-worker` | 可选的独立 Worker（仅历史/联调模式）。它独立启动后用原有 `WORKER_URL` 接入网关。 |
 
-网关只认传输边界，面板只认统计字段。压测框架通过独立 JSON 场景文件读发包和预期值；如测试样例换名，只换样例数据。保持上述规则时，不改网关、面板或压测框架。当前没有真实接口、真实上游或账号逻辑。
+预留版没有业务逻辑：直接调用 GET、POST 均返回 **501**，WS 握手在升级前返回 **501**，不发送占位帧，不会悄悄切回占位结果。`/healthz` 只证明进程存活。上述 501 是直连预留版的响应；双进程网关仍按既有规则处理后端升级失败。切回占位版时去掉 `-tags customworker` 重新构建，或选择原先的默认文件。
+
+`skeleton-v1.0.0` 是 Git 冻结标签，不是 Go 构建标签。原协议回归使用默认构建，空实现不能作为生产就绪或占位压测通过的依据。
 
 接待层的 IP 白名单在业务处理器前检查。被拦截的 HTTP 请求或 WS 握手返回 403（ip_denied），不会转发给 Worker；这不是 WS 关闭码。已升级的连接和 Worker 内部契约不变。

@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"reception/internal/transport"
+	"qqtjs/internal/transport"
 )
 
 func TestIPPolicy(t *testing.T) {

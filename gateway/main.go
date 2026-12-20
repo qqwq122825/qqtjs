@@ -11,12 +11,12 @@ import (
 	"net"
 	"net/http"
 	"net/url"
-	"reception/internal/panel"
+	"qqtjs/internal/panel"
 	"time"
 
 	"github.com/gorilla/websocket"
-	"reception/internal/monitor"
-	"reception/internal/transport"
+	"qqtjs/internal/monitor"
+	"qqtjs/internal/transport"
 )
 
 type proxy struct {

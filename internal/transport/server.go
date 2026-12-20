@@ -19,7 +19,7 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
-	"reception/internal/monitor"
+	"qqtjs/internal/monitor"
 )
 
 type Config struct {

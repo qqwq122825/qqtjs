@@ -19,7 +19,7 @@ import (
 
 	"errors"
 	"github.com/gorilla/websocket"
-	"reception/internal/transport"
+	"qqtjs/internal/transport"
 )
 
 type driver struct {

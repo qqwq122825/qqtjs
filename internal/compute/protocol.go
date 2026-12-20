@@ -10,7 +10,7 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"reception/internal/transport"
+	"qqtjs/internal/transport"
 )
 
 type Engine func(context.Context, int32, int32, int) (int64, bool)

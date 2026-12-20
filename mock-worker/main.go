@@ -1,10 +1,16 @@
+// Standalone backend for the optional gateway integration mode.
 package main
 
 import (
-	"reception/internal/compute"
-	"reception/internal/kernel"
+	"flag"
+
+	"qqtjs/internal/transport"
+	"qqtjs/internal/worker"
 )
 
-var run = kernel.Run
-
-func main() { compute.Serve(kernel.Name, run) }
+func main() {
+	c := transport.Flags(false)
+	flag.Parse()
+	s := transport.New(*c, worker.New())
+	s.Run(s.Mux(), nil)
+}

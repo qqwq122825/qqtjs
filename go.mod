@@ -1,4 +1,4 @@
-module reception
+module qqtjs
 
 go 1.23.0
 

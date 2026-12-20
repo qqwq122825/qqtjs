@@ -14,12 +14,12 @@ get(){
  if command -v curl >/dev/null 2>&1;then curl -fsS --max-time 2 "$1";else wget -T 2 -q -O - "$1";fi
 }
 sample(){
- bin/bench -url "$origin" -inspect stats | sed 's/,"history":.*/}/'
+ bin/qqtjs bench -url "$origin" -inspect stats | sed 's/,"history":.*/}/'
 }
 trial(){
  mode=$1;rate=$2;dur=$3;delay=$4
  echo "TRIAL mode=$mode rate=$rate duration=${dur}s delay_ms=$delay conns=64 workload=small"
- bin/bench -url "$origin" -mode "$mode" -rate "$rate" -duration "${dur}s" -conns 64 -workload small -delay-ms "$delay" &
+ bin/qqtjs bench -url "$origin" -mode "$mode" -rate "$rate" -duration "${dur}s" -conns 64 -workload small -delay-ms "$delay" &
  job=$!
  sleep "$((dur / 2))"
  sample
@@ -32,15 +32,15 @@ echo "GET /v3/client_info";get "$origin/v3/client_info";echo
 for mode in post ws;do
  for level in medium large;do
     echo "VERIFY mode=$mode workload=$level"
-    bin/bench -url "$origin" -once -mode "$mode" -workload "$level"
+    bin/qqtjs bench -url "$origin" -once -mode "$mode" -workload "$level"
  done
 done
-bin/bench -url "$origin" -inspect panel | grep -m1 -o '<title>[^<]*</title>'
+bin/qqtjs bench -url "$origin" -inspect panel | grep -m1 -o '<title>[^<]*</title>'
 trial post 1000 10 0
 trial ws 300 10 0
 sleep 2
-bin/bench -url "$origin" -inspect metrics | grep -v "_bucket"
-sha256sum bin/gateway bin/mock-worker bin/alt-worker 2>/dev/null || shasum -a 256 bin/gateway bin/mock-worker bin/alt-worker
+bin/qqtjs bench -url "$origin" -inspect metrics | grep -v "_bucket"
+sha256sum bin/qqtjs bin/qqtjs-gateway bin/qqtjs-worker bin/qqtjs-alt-worker 2>/dev/null || shasum -a 256 bin/qqtjs bin/qqtjs-gateway bin/qqtjs-worker bin/qqtjs-alt-worker
 echo "SWAP before: $(cat .run/gateway.pid)"
 ./run.sh swap alt-worker
 ./run.sh smoke

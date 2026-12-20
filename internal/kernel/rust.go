@@ -3,7 +3,7 @@
 package kernel
 
 /*
-#cgo LDFLAGS: -L${SRCDIR}/../../bin -lreceptionkernel
+#cgo LDFLAGS: -L${SRCDIR}/../../bin -lqqtjskernel
 #include <stdint.h>
 uint64_t work_block(uint32_t x, uint32_t y, uint32_t start, uint32_t end);
 */

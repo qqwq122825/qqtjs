@@ -11,8 +11,8 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
-	"reception/internal/compute"
-	"reception/internal/transport"
+	"qqtjs/internal/compute"
+	"qqtjs/internal/transport"
 )
 
 func config() transport.Config {

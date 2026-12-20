@@ -1,8 +1,20 @@
-# 接待服务 · 单文件宝塔版
+# qqtjs · 接待服务骨架
 
 > **换服务器或更新版本？** 看 [宝塔图形化部署与换机手册](DEPLOY-BAOTA.md)，按表填写项目参数、迁移白名单并验收。
 
 **现在首选一个程序，一个 8090 端口。** 不用启动第二个 Worker。Go 版 HTTP、WS、占位计算、登录页、压力面板都在同一文件。只在手动运行 bench 子命令时才发起本地压测。
+
+## 冻结版 · skeleton-v1.0.0
+
+**仓库、Go 模块都叫 `qqtjs`。主程序统一为 `bin/qqtjs`，压测用 `bin/qqtjs bench`。** 默认提供可验证的占位协议。以后只写 [internal/worker/custom.go](internal/worker/custom.go)，用 `-tags customworker` 构建启用。接口边界见 [WORKER-CONTRACT §4](WORKER-CONTRACT.md#4-worker-替换边界)。
+
+| 运行方式 | 实际默认值 | 如何调整 |
+|---|---|---|
+| **宝塔单文件版（推荐）** | **`-slots 32`、`-sessions 512`**，单端口 8090 | 在项目执行命令末尾加这两个参数。不要设置为 0；这里不读取 INFLIGHT / EDGE_SESSIONS。 |
+| 双进程网关（历史/联调） | `INFLIGHT=0`、`EDGE_SESSIONS=0` | **0 只是计数**，不按这两项拦截，不代表关闭服务或取消 Worker 的保护。 |
+| 双进程 Worker（历史/联调） | `SLOTS=32`、`SESSIONS=512` | 由 run.sh 传给 Worker。默认 8081 仅内部使用。 |
+
+槽位表示同时执行的计算，不是每秒能完成的请求数。连接、超时、报文大小、IP 策略等独立生效。切勿把 `./run.sh start` 与同端口的单文件版同时启动。
 
 ## 宝塔部署
 
@@ -19,6 +31,42 @@
 4. 客户端地址为 http://服务器IP:8090/v3/get_headers、http://服务器IP:8090/v3/client_info、ws://服务器IP:8090/v3/provisioning_session；面板 http://服务器IP:8090/panel。健康检查 /healthz。面板登录后可浏览 /api/stats 和 /metrics。登录 Cookie 有效 8 小时，重启失效；退出清除当前浏览器 Cookie。管理密码不要放进 URL。
 
 **只看一个压力百分比**：首页直接显示整机 CPU 和内存使用率、内存已用/总量、服务 CPU、P99 响应延迟、平均耗时与在途数。P99 超过 100 ms 时独立提示慢响应。每秒取整机 CPU、整机内存、服务 CPU 占可用核的比例、计算槽、WS 会话、连接占用率的最大值，若当秒有拒载则标为 100%。70% 提醒，90% 建议减量；不启用 CPU 自动限流。它是服务压力指数，并非宝塔整机 CPU，也不是“还可加多少 QPS”。采样不可用显示 —。详情默认折叠。主机内存 = 总量 − 系统可用量，含其他程序；CPU 是相邻采样差值；容器内可能反映宿主机口径。没有完成请求时显示 —，并提示处理中数量。服务 P99 为固定直方图桶上界，不代表客户端网络延迟。单文件版只有内置计算服务的资源保护（默认 32 个计算槽、512 个 WS 会话、4096 个 TCP 连接，-slots、-sessions、-connections 可调），不再叠加网关准入门槛。
+
+## 选择 Worker（不改网关）
+
+在项目根目录构建，下面两个文件互不覆盖：
+
+```sh
+# 默认：跑占位协议和可校验的计算；用于 smoke 和验收。
+go build -trimpath -o bin/qqtjs .
+# 可选：只选自定义实现。未填写时直接访问 HTTP、WS 握手均为 501，不会回退到占位结果。
+go build -trimpath -tags customworker -o bin/qqtjs-custom .
+```
+
+`customworker` 是 **Go 构建标签**，不是启动参数或 Git 标签。测试版默认绑定回环地址；以后要在宝塔选用它，在原来的服务器编译命令中加 `-tags customworker`，保留原监听设置及 `-o bin/qqtjs`。去掉标签重新构建即可切回占位版。切换前先在独立环境确认实现完整，不要拿空实现替换在运行的服务。
+
+## 查看统计：先登录面板
+
+单文件版和双进程网关的 `/api/stats`、`/metrics` 不是公开接口。配置好面板密码后，不带登录 Cookie 直接 curl 会返回 **401 login required**。未配置密码时返回 503；短密码的来源限制也可能先返回 403。`/healthz` 无需登录。
+
+- **浏览器**：访问 `/panel` 登录，再在相同协议、主机和端口下打开 [JSON](http://127.0.0.1:8090/api/stats) 或 [Prometheus](http://127.0.0.1:8090/metrics)。这里链接是本机示例。浏览器会自动带 Cookie。
+- **本机命令行**：如果当前终端已有与服务一致的 `PANEL_PASSWORD`，可用 `bin/qqtjs bench -inspect stats` 和 `bin/qqtjs bench -inspect metrics`。这两个命令先登录再读取；不会自动读取宝塔的项目环境变量或密码文件。
+- **本机 curl 示例（Bash）**：密码通过标准输入传递，临时 Cookie 文件用完删除，不要把密码或 Cookie 提交到仓库。
+
+```bash
+(
+  set -eu
+  url=http://127.0.0.1:8090
+  jar=$(mktemp)
+  trap 'rm -f "$jar"' EXIT
+  read -rs -p '面板密码：' pw; echo
+  code=$(printf '%s' "$pw" | curl -sS -o /dev/null -w '%{http_code}' -c "$jar" --data-urlencode 'password@-' "$url/panel/login")
+  unset pw
+  [ "$code" = 303 ] || { echo "登录失败 HTTP $code"; exit 1; }
+  curl -fsS -b "$jar" "$url/api/stats"
+  curl -fsS -b "$jar" "$url/metrics"
+)
+```
 
 ## 计算接口 IP 访问控制
 
@@ -38,14 +86,14 @@
 
 ## 在你自己的服务器测 1 万次/秒
 
-先用宝塔启动；选空闲时段，在该文件所在目录运行。默认只访问本机 127.0.0.1:8090，不使用真实业务。先低速试，再逐步加量。以下数值是目标，不是承诺：
+先用宝塔启动；选空闲时段，在项目根目录运行。默认只访问本机 127.0.0.1:8090，不使用真实业务。先低速试，再逐步加量。以下数值是目标，不是承诺：
 
 ```sh
-./reception-amd64 bench -mode post -once
-./reception-amd64 bench -rate 1000 -duration 5s
-./reception-amd64 bench -mode post -workload small -rate 10000 -duration 30s -conns 256
-./reception-amd64 bench -mode post -workload small -rate 10500 -duration 60s -conns 512
-./reception-amd64 bench -mode ws -workload small -rate 300 -duration 10s -conns 64
+bin/qqtjs bench -mode post -once
+bin/qqtjs bench -rate 1000 -duration 5s
+bin/qqtjs bench -mode post -workload small -rate 10000 -duration 30s -conns 256
+bin/qqtjs bench -mode post -workload small -rate 10500 -duration 60s -conns 512
+bin/qqtjs bench -mode ws -workload small -rate 300 -duration 10s -conns 64
 ```
 
 看 success_qps（校验通过的完成速率）、p99_ms、dropped（压测端未发出）、429、5xx、mismatch、transport_errors。peak_inflight 是客户端同时执行中的事务峰值，**不是每秒吞吐**。压测程序与被测服务同机抢 CPU，不能当公网性能。程序只允许回环压测。
@@ -54,33 +102,36 @@
 
 - [internal/compute/protocol.go](internal/compute/protocol.go) 的 Worker.calculate 选择 small/medium/large；[internal/kernel/reference.go](internal/kernel/reference.go) 的 Run 负责双整数迭代。小档每请求 2048 轮，非外部业务。
 - 计算按不同请求分配给 Go 协程，可并行使用多核；单次迭代依赖上轮结果，不会把一条请求自动拆成多核。不要把生产 GOMAXPROCS 固定为 4；换核后重启，展开面板确认可用并行度。[Go 运行时](https://pkg.go.dev/runtime#GOMAXPROCS)
-- 可选 `./build-rust.sh` 需要本机构建工具 rustc、ar、Go、C 编译器；在目标系统构建 bin/reception-rust 即可。它是同一个 Go 程序静态链接 [Rust 运算内核](rust-worker/lib.rs)，不是额外的独立 Rust 服务器。交付 Linux 文件默认全 Go。没有宣称 Rust 一定更快。
+- 可选 `./build-rust.sh` 需要本机构建工具 rustc、ar、Go、C 编译器；在目标系统构建 bin/qqtjs-rust 即可。它是同一个 Go 程序静态链接 [Rust 运算内核](rust-worker/lib.rs)，不是额外的独立 Rust 服务器。交付 Linux 文件默认全 Go。没有宣称 Rust 一定更快。
 - 若只做本机开发：`go run .`，另开终端 `go run . bench -once`。面板 [http://127.0.0.1:8090/panel](http://127.0.0.1:8090/panel)。
 
 ---
 
-## 以下是保留的双进程联调模式（宝塔单文件部署不要运行）
+## 双进程（历史/联调模式，非宝塔默认）
 
-仅在需要远端替换 Worker 时使用，和单文件版二选一。运行 ./run.sh start 将占用 8090、8081。网关管理接口也需要登录。原始双进程数据与原面板截图仅作为历史对照，不能当成单文件版结果。
+仅在需要远端替换 Worker 时使用，和单文件版二选一。运行 ./run.sh start 将占用 8090、8081。网关管理接口也需要登录。双进程数据不能当成单文件版结果。
 
 
-**默认网关不限流。** 没有按 QPS、CPU、请求来源、在途量或 WS 会话数自动拦截的规则。网关的 INFLIGHT 与 EDGE_SESSIONS 默认 0，表示只计数，不是拒绝全部。面板阈值只告警。常规启动不再写死 4 核，重启后按 Go 运行时可用并行度工作；不要在环境里残留固定的 GOMAXPROCS。4 核只用于验收脚本。
+**默认网关只计数。** 不按 QPS、CPU、在途量或 WS 会话数自动限流；手动启用 IP 白名单时仍会按名单过滤。网关的 INFLIGHT 与 EDGE_SESSIONS 默认 0，表示只计数，不是拒绝全部。面板阈值只告警。常规启动不再写死 4 核，重启后按 Go 运行时可用并行度工作；不要在环境里残留固定的 GOMAXPROCS。4 核只用于验收脚本。
 
 这不是无限容量承诺。Worker 的计算槽与会话上限独立、满载时仍可拒绝；TCP 连接、文件描述符、报文大小、内存和超时仍有资源边界。面板分开计数 **网关本地 429** 和 **来自 Worker 的 429**。观察第二项和 Worker 槽位，可避免把慢计算误判成网关 CPU 瓶颈。
 
-## 启动与联调
+`./run.sh build` 构建 `bin/qqtjs`、`bin/qqtjs-gateway`、`bin/qqtjs-worker`、`bin/qqtjs-alt-worker`。上面的单文件版无需运行网关。`build-bt.sh` 的交叉编译产物分别是 `bin/linux/amd64/qqtjs` 和 `bin/linux/arm64/qqtjs`。
+
+### 历史模式：启动与联调
 
 macOS / Linux，Go ≥ 1.23，POSIX sh，curl 或 wget。WebSocket 使用 gorilla/websocket，主机采样使用 gopsutil。所有命令都在本目录执行，默认仅监听本机。使用合成数据，不需要账号或外部服务。
 
 ```sh
 cd qqtjs   # 如已在仓库根目录则跳过
+# 如需看面板，先在运行环境设置 PANEL_PASSWORD（不在脚本中硬编码）
 ./run.sh start                       # 构建、启动、检查存活
 ./run.sh smoke                       # POST + WS，全字段精确断言
 curl -sS http://127.0.0.1:8090/v3/client_info
 curl -sS http://127.0.0.1:8090/v3/get_headers -H 'Content-Type: application/json' \
   -d '{"id":"demo-07","blob":"sample-data"}'
-bin/bench -mode ws -once -scenario bench/ws.json
-bin/bench -mode post -once -scenario bench/post.json
+bin/qqtjs bench -mode ws -once -scenario bench/ws.json
+bin/qqtjs bench -mode post -once -scenario bench/post.json
 ```
 
 - [压力面板](http://127.0.0.1:8090/panel) · [JSON](http://127.0.0.1:8090/api/stats) · [Prometheus](http://127.0.0.1:8090/metrics) · [健康](http://127.0.0.1:8090/healthz)
@@ -88,15 +139,15 @@ bin/bench -mode post -once -scenario bench/post.json
 - 独立构建：`./run.sh build`。用已编译文件启动：`NO_BUILD=1 ./run.sh start`。停止：`./run.sh stop`。PID 与启动日志在 .run/，不写请求内容。
 - 浏览器控制台或任意 WS 客户端均可按[契约](WORKER-CONTRACT.md)连接 ws://127.0.0.1:8090/v3/provisioning_session。先等 S1，不能先发。响应示例、字段约束和错误码见契约。
 
-## 开环定速与验收
+### 历史模式：开环定速与验收
 
 ```sh
 # 需要服务已启动。以下速率、持续时间都是场景参数。
 ./run.sh bench
-bin/bench -mode post -rate 1000 -duration 10s -conns 64 -workload small
-bin/bench -mode ws -rate 300 -duration 10s -conns 64 -workload small
-bin/bench -mode post -rate 60 -duration 10s -workload medium -delay-ms 20
-bin/bench -mode ws -once -workload large
+bin/qqtjs bench -mode post -rate 1000 -duration 10s -conns 64 -workload small
+bin/qqtjs bench -mode ws -rate 300 -duration 10s -conns 64 -workload small
+bin/qqtjs bench -mode post -rate 60 -duration 10s -workload medium -delay-ms 20
+bin/qqtjs bench -mode ws -once -workload large
 ./run.sh stop
 
 # 以下脚本自行启停，须空闲端口。accept 会替换测试 Worker。
@@ -112,9 +163,9 @@ go test -race -count=1 ./...
 - p50/p95/p99 从客户端开始发送或建连到结果校验结束，含拒载，不含纯传输失败和漏发；对数直方图约 1% 分辨率。分别报告 429、5xx、other、transport_errors、mismatch、dropped。5xx、传输失败、断言失败、其他异常或零完成使工具非零退出；429 与 dropped 保留在输出，验收需单独检查。
 - 可自备 `-scenario 文件.json`，覆盖内置场景。数组最多 16 轮，文件最多 64 KiB；省略 send 表示先收，expect 要求 JSON 对象完整键集合及值相等。场景文件不进入网关。
 
-## 选型与替换
+### 历史模式：选型与替换
 
-当前是**全部 Go、两个服务进程**。网关只做传输和观测；HTTP 使用 keep-alive 池，WS 固定后端连接，单写者顺序转发。Worker 持有会话状态。CPU 迭代、延迟注入和字段映射只在 Worker。面板静态嵌入，读取每秒一次的不可变快照；资源查询、独立连接池采集 Worker 都在采样协程。没有同步落盘日志或真实上游。
+仅此联调模式默认是**两个 Go 服务进程**。网关只做传输和观测；HTTP 使用 keep-alive 池，WS 固定后端连接，单写者顺序转发。Worker 持有会话状态。CPU 迭代、延迟注入和字段映射只在 Worker。面板静态嵌入，读取每秒一次的不可变快照；资源查询、独立连接池采集 Worker 都在采样协程。没有同步落盘日志或真实上游。
 
 第一版不用 Go + Rust：多一种编译、发布、性能剖析与排障工具链，不能解决 Worker 在等待时占满槽位的问题。只有实测证明内核是 CPU 或内存瓶颈、且第二实现有收益时，再独立换 Worker。协议不依赖语言。
 
@@ -129,9 +180,9 @@ go test -race -count=1 ./...
 WORKER_URL=http://127.0.0.1:8082 ./run.sh start
 ```
 
-替换有短暂不可用窗口，不续接旧会话。外部管理的 Worker 不由 stop 终止。变更点见 [WORKER-CONTRACT.md §4](WORKER-CONTRACT.md)。已有实验目录 demo/ 和需求原件不改动。
+替换有短暂不可用窗口，不续接旧会话。外部管理的 Worker 不由 stop 终止。变更点见 [WORKER-CONTRACT.md §4](WORKER-CONTRACT.md)。
 
-## 资源配置（不是容量实测）
+### 历史模式：资源配置（不是容量实测）
 
 | 配置 | 默认 / 范围 |
 |---|---|

@@ -8,19 +8,19 @@ if [ -z "${PANEL_PASSWORD:-}" ]; then
   [ "${#PANEL_PASSWORD}" -eq 48 ] || exit 1
   export PANEL_PASSWORD
 fi
-./reception &
+./bin/qqtjs &
 pid=$!
 trap 'kill -TERM "$pid" 2>/dev/null || :' EXIT
 sleep 2
 kill -0 "$pid"
-./reception bench -rate 2000 -duration 5s
+./bin/qqtjs bench -rate 2000 -duration 5s
 echo "POST small 10500/s, 60s, conns=512; service and generator on same VM"
-./reception bench -mode post -workload small -rate 10500 -duration 60s -conns 512 &
+./bin/qqtjs bench -mode post -workload small -rate 10500 -duration 60s -conns 512 &
 job=$!
 for sample in 1 2 3 4 5 6;do
  sleep 10
- ./reception bench -inspect stats | sed 's/,"history":.*/}/'
+ ./bin/qqtjs bench -inspect stats | sed 's/,"history":.*/}/'
 done
 wait "$job"
 sleep 2
-./reception bench -inspect stats | sed 's/,"history":.*/}/'
+./bin/qqtjs bench -inspect stats | sed 's/,"history":.*/}/'

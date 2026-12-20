@@ -8,24 +8,24 @@ if [ -z "${PANEL_PASSWORD:-}" ]; then
   [ "${#PANEL_PASSWORD}" -eq 48 ] || exit 1
   export PANEL_PASSWORD
 fi
-./reception > /tmp/reception-single.log 2>&1 &
+./bin/qqtjs > /tmp/qqtjs-single.log 2>&1 &
 pid=$!
 trap 'kill -TERM "$pid" 2>/dev/null || :' EXIT
 sleep 2
 kill -0 "$pid"
-cat /tmp/reception-single.log
-./reception bench -once -mode post
-./reception bench -once -mode ws
-sample(){ ./reception bench -inspect stats | sed 's/,"history":.*/}/'; }
+cat /tmp/qqtjs-single.log
+./bin/qqtjs bench -once -mode post
+./bin/qqtjs bench -once -mode ws
+sample(){ ./bin/qqtjs bench -inspect stats | sed 's/,"history":.*/}/'; }
 trial(){
  echo "START: $*"
- ./reception bench "$@" &
+ ./bin/qqtjs bench "$@" &
  job=$!
  sleep 3
  sample
  wait "$job"
 }
-./reception bench -rate 1000 -duration 3s
+./bin/qqtjs bench -rate 1000 -duration 3s
 trial -mode post -workload small -rate 10000 -duration 30s -conns 256
 trial -mode post -workload small -rate 12000 -duration 10s -conns 256
 trial -mode ws -workload small -rate 300 -duration 8s -conns 64

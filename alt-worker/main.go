@@ -3,7 +3,7 @@ package main
 
 import (
 	"context"
-	"reception/internal/compute"
+	"qqtjs/internal/compute"
 )
 
 func blocks(ctx context.Context, a, b int32, n int) (int64, bool) {

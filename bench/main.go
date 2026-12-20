@@ -1,5 +1,5 @@
 package main
 
-import "reception/internal/load"
+import "qqtjs/internal/load"
 
 func main() { load.Run() }

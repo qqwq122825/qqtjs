@@ -5,7 +5,7 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
-	"reception/internal/transport"
+	"qqtjs/internal/transport"
 )
 
 type frame struct {
