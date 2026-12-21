@@ -78,6 +78,9 @@ func NewMeter(l Limits, connections int) *Meter {
 	m.Slots.limit = func() int { return m.Limits().Slots }
 	m.Sessions.limit = func() int { return m.Limits().Sessions }
 	m.Connections.limit = func() int { return connections }
+	// First-frame parsing is not native compute. Bind its small cap once; never unlimited.
+	lightLimit := min(8, max(1, runtime.GOMAXPROCS(0)))
+	m.WSLight.limit = func() int { return lightLimit }
 	return m
 }
 
@@ -105,6 +108,8 @@ type Meter struct {
 	Single                                                                   bool
 	Local429, Peer429                                                        atomic.Int64
 	Slots, Sessions, Connections                                             Gate
+	WSLight                                                                  Gate
+	WSLightRejected                                                          atomic.Int64
 	total, ok, reject, other, failed, timeout, post, get, ws, elapsed, sumUS atomic.Int64
 	hist                                                                     [len(upperUS)]atomic.Int64
 	cache                                                                    atomic.Pointer[Snapshot]
@@ -205,16 +210,19 @@ type Sample struct {
 }
 type Node struct {
 	VMStats
-	Denied         int64   `json:"ip_denied_total"`
-	MaxConnections int64   `json:"max_connections"`
-	Cores          int     `json:"go_procs"`
-	Local429       int64   `json:"local_429"`
-	Peer429        int64   `json:"upstream_429"`
-	HTTPQPS        float64 `json:"http_qps"`
-	WSQPS          float64 `json:"ws_qps"`
-	HTTPP50        float64 `json:"http_p50_ms"`
-	HTTPP95        float64 `json:"http_p95_ms"`
-	HTTPP99        float64 `json:"http_p99_ms"`
+	WSLightInFlight int64   `json:"ws_light_inflight"`
+	WSLightLimit    int     `json:"ws_light_limit"`
+	WSLightRejects  int64   `json:"ws_light_rejected_total"`
+	Denied          int64   `json:"ip_denied_total"`
+	MaxConnections  int64   `json:"max_connections"`
+	Cores           int     `json:"go_procs"`
+	Local429        int64   `json:"local_429"`
+	Peer429         int64   `json:"upstream_429"`
+	HTTPQPS         float64 `json:"http_qps"`
+	WSQPS           float64 `json:"ws_qps"`
+	HTTPP50         float64 `json:"http_p50_ms"`
+	HTTPP95         float64 `json:"http_p95_ms"`
+	HTTPP99         float64 `json:"http_p99_ms"`
 	Sample
 	Totals           Totals  `json:"totals"`
 	Max              int64   `json:"limit"`
@@ -248,6 +256,10 @@ func (m *Meter) fillLimits(n *Node) {
 	n.VMStats.Max = l.WSVMs
 	n.Max, n.MaxSessions = int64(l.Slots), int64(l.Sessions)
 	n.QueueWaitSeconds = l.QueueWait.Seconds()
+	n.WSLightInFlight, n.WSLightRejects = m.WSLight.Used(), m.WSLightRejected.Load()
+	if m.WSLight.limit != nil {
+		n.WSLightLimit = m.WSLight.limit()
+	}
 	if m.Connections.limit != nil {
 		n.MaxConnections = int64(m.Connections.limit())
 	}
@@ -283,6 +295,7 @@ func (m *Meter) Metrics(w http.ResponseWriter, r *http.Request) {
 	s.VMStats.writeMetrics(w)
 	s.PostTiming.writeMetrics(w)
 	fmt.Fprintf(w, "service_queue_wait_seconds %g\n", s.QueueWaitSeconds)
+	fmt.Fprintf(w, "service_ws_light_inflight %d\nservice_ws_light_limit %d\nservice_ws_light_rejected_total %d\n", s.WSLightInFlight, s.WSLightLimit, s.WSLightRejects)
 	fmt.Fprintf(w, "service_ip_denied_total %d\n", s.Denied)
 	fmt.Fprintf(w, "service_requests_total %d\nservice_success_total %d\nservice_post_total %d\nservice_ws_total %d\nservice_429_total %d\nservice_5xx_total %d\nservice_other_4xx_total %d\nservice_timeout_total %d\n", t.Requests, t.Success, t.Post, t.WS, t.Rejected, t.Failed, t.Other4, t.Timeouts)
 	fmt.Fprintf(w, "service_inflight %d\nservice_limit %d\nservice_qps %g\nservice_p50_ms %g\nservice_p95_ms %g\nservice_p99_ms %g\nprocess_cpu_seconds_total %g\nprocess_resident_memory_bytes %d\nprocess_open_fds %d\ngo_goroutines %d\n", m.Slots.Used(), s.Max, s.QPS, s.P50, s.P95, s.P99, s.CPUSeconds, s.RSS, s.FD, s.Goroutines)

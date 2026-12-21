@@ -24,7 +24,7 @@ func (f *fakeAdmission) HTTP(context.Context, string, []byte) transport.Reply {
 }
 func (f *fakeAdmission) Open(context.Context) (transport.Session, int) {
 	s := &session{eng: &fakeNative{parent: f}}
-	s.d = &transport.Dialogue{Hello: s.eng.Initial(), Next: s.exchange}
+	s.d = &transport.Dialogue{Hello: s.eng.Initial(), Next: s.exchange, LightweightFirst: true}
 	return s, 0
 }
 

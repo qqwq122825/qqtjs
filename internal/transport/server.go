@@ -223,19 +223,22 @@ func (s *Server) Mux(guard ...func(http.HandlerFunc) http.HandlerFunc) *http.Ser
 // A queued call keeps its original deadline, but retries against the live
 // slot ceiling. Lowering the ceiling does not interrupt running calls.
 func (s *Server) waitSlot(ctx context.Context, deadline time.Time) bool {
+	return s.waitGate(ctx, deadline, &s.Meter.Slots)
+}
+func (s *Server) waitGate(ctx context.Context, deadline time.Time, gate *monitor.Gate) bool {
 	// Publish the wakeup channel BEFORE retrying Take, avoiding a lost release
 	// between the caller's initial failed Take and joining the wait set.
-	changed := s.Meter.Slots.Changes()
+	changed := gate.Changes()
 	// A single notification is coalesced; passing the baton wakes additional
 	// waiters after resize, cancellation or drain without waking the whole herd.
-	defer s.Meter.Slots.Notify()
+	defer gate.Notify()
 	timer := time.NewTimer(time.Until(deadline))
 	defer timer.Stop()
 	for {
 		if ctx.Err() != nil || s.Stopping() || !time.Now().Before(deadline) {
 			return false
 		}
-		if s.Meter.Slots.Take() {
+		if gate.Take() {
 			return true
 		}
 		select {
@@ -420,6 +423,9 @@ func CloseStatus(code int) int {
 
 // Dialogue serializes local exchanges. It is not used by the gateway.
 type Dialogue struct {
+	// Backend assertion about its initial server-owned state, never a client hint.
+	// Serve consumes this once; all subsequent frames require normal compute slots.
+	LightweightFirst bool
 	// Optional one-step overrides set by the backend, not inferred from wire data.
 	StepTimeout time.Duration
 	PendingVM   bool
@@ -430,6 +436,7 @@ type Dialogue struct {
 func (d *Dialogue) Close() { d.Next = nil; d.Hello = nil }
 func (d *Dialogue) Serve(s *Server, c *websocket.Conn) {
 	end := time.Now().Add(s.Lifetime)
+	lightFirst := d.LightweightFirst
 	write := func(b []byte) error {
 		_ = c.SetWriteDeadline(earlier(time.Now().Add(s.Timeout), end))
 		return c.WriteMessage(websocket.TextMessage, b)
@@ -466,12 +473,22 @@ func (d *Dialogue) Serve(s *Server, c *websocket.Conn) {
 			CloseWS(c, 1001, "draining")
 			return
 		}
-		if !s.Meter.Slots.Take() {
+		gate := &s.Meter.Slots
+		light := lightFirst
+		lightFirst = false // Cannot be renewed by any incoming payload or later state.
+		if light {
+			gate = &s.Meter.WSLight
+		}
+		if !gate.Take() {
 			waitStart := time.Now()
 			wait := s.Meter.Limits().QueueWait
-			if wait == 0 || !s.waitSlot(s.drain, earlier(start.Add(wait), end)) {
+			if wait == 0 || !s.waitGate(s.drain, earlier(start.Add(wait), end), gate) {
 				s.Meter.Local429.Add(1)
-				s.Meter.SlotRejected()
+				if light {
+					s.Meter.WSLightRejected.Add(1)
+				} else {
+					s.Meter.SlotRejected()
+				}
 				CloseFor(c, 429)
 				s.Meter.Record(429, "WS", time.Since(start))
 				if s.Debug != nil {
@@ -512,7 +529,7 @@ func (d *Dialogue) Serve(s *Server, c *websocket.Conn) {
 			s.Debug.Record(diagnostic.Row{Protocol: "WS", Profiled: profiled, NativeStages: timing.Trace.Milliseconds(), NativeStageCPU: timing.Trace.CPUMilliseconds(), NativeAccounting: timing.Trace.Accounting(), At: start.UnixMilli(), Status: a.Status, Bytes: len(raw), Queue: ms(queue), Backend: ms(backendTime), Wall: ms(timing.Wall), ChildWall: ms(timing.ChildWall), Dispatch: ms(max(0, timing.Wall-timing.ChildWall)), CPU: cpu, Write: ms(time.Since(writeStart)), Total: ms(time.Since(start)), Slots: s.Meter.Slots.Used(), Sessions: s.Meter.Sessions.Used()}, nil, a.Body)
 		}
 		s.Meter.Record(a.Status, "WS", time.Since(start))
-		s.Meter.Slots.Release()
+		gate.Release()
 		if err != nil || a.Status != 200 {
 			return
 		}
@@ -577,10 +594,11 @@ func (s *Server) Run(mux http.Handler, fetch func(context.Context) *monitor.Node
 		<-ctx.Done()
 		s.stopping.Store(true)
 		s.Meter.Slots.Notify()
+		s.Meter.WSLight.Notify()
 		limit, cancel := context.WithTimeout(context.Background(), s.Timeout+time.Second)
 		defer cancel()
 		_ = srv.Shutdown(limit)
-		for s.Meter.Slots.Used() > 0 && limit.Err() == nil {
+		for (s.Meter.Slots.Used() > 0 || s.Meter.WSLight.Used() > 0) && limit.Err() == nil {
 			time.Sleep(10 * time.Millisecond)
 		}
 		s.closeSessions()

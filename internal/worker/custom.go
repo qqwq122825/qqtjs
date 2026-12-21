@@ -75,7 +75,9 @@ func (w Worker) Open(ctx context.Context) (transport.Session, int) {
 		return nil, http.StatusBadGateway
 	}
 	s := &session{eng: eng}
-	s.d = &transport.Dialogue{Hello: hello, Next: s.exchange}
+	// Rust Session starts at Identifier; its first receive only validates and
+	// stores Deferred<Device>. No VM allocation/start until the second frame.
+	s.d = &transport.Dialogue{Hello: hello, Next: s.exchange, LightweightFirst: true}
 	return s, 0
 }
 
