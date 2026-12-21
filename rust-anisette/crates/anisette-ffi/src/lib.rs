@@ -2,20 +2,20 @@
 //! No networking here: the caller drives the provisioning session and feeds
 //! identifier/adi_pb for headers.
 
-use std::ffi::{c_char, c_int, c_void, CStr, CString};
-use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::ffi::{CStr, CString, c_char, c_int, c_void};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::ptr;
 use std::slice;
 use std::sync::OnceLock;
 
 use adi_macos::{
-    profile::{self, Span},
     Binary, Runtime,
+    profile::{self, Span},
 };
 use anisette::protocol::{HeadersRequest, ServerMessage};
 use anisette::session::{ProvisioningContext, Session};
-use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
+use base64::engine::general_purpose::STANDARD;
 
 const DSID: i64 = -2;
 const V3_FALLBACK: u64 = 50_660_608;
@@ -454,7 +454,11 @@ fn accounting_policy() -> bool {
 }
 #[no_mangle]
 pub extern "C" fn anisette_profile_capabilities_v2() -> u32 {
-    2 | if cfg!(feature = "packed-block-metadata") {
+    2 | if cfg!(feature = "stage-host-cpu") {
+        0x400
+    } else {
+        0
+    } | if cfg!(feature = "packed-block-metadata") {
         0x100
     } else {
         0
@@ -465,6 +469,24 @@ pub extern "C" fn anisette_profile_capabilities_v2() -> u32 {
     }
 }
 fn profiled_call(out: *mut u64, count: usize, run: impl FnOnce() -> *mut c_char) -> *mut c_char {
+    #[cfg(feature = "stage-host-cpu")]
+    if !out.is_null() && count == profile::COUNT * 2 + 2 {
+        anisette::guest::reset_block_metadata_mode();
+        let (reply, values) = profile::capture_host_cpu(run);
+        let mode = u64::from(anisette::guest::last_block_metadata_mode());
+        // SAFETY: opt-in34word output is caller-owned, live, disjoint and writable.
+        unsafe {
+            ptr::copy_nonoverlapping(values.wall.as_ptr(), out, profile::COUNT);
+            *out.add(profile::COUNT) = mode;
+            ptr::copy_nonoverlapping(
+                values.cpu.as_ptr(),
+                out.add(profile::COUNT + 1),
+                profile::COUNT,
+            );
+            *out.add(profile::COUNT * 2 + 1) = values.valid_mask;
+        }
+        return reply;
+    }
     if out.is_null() || (count != profile::COUNT && count != profile::COUNT + 1) {
         return run();
     }
@@ -485,6 +507,8 @@ fn profiled_call(out: *mut u64, count: usize, run: impl FnOnce() -> *mut c_char)
 /// # Safety
 /// Non-null body references len readable bytes. When count is16 or17, out
 /// references count writable u64s, disjoint from body and other live borrows.
+/// With stage-host-cpu capability0x400, count34 has wall16/mode1/CPU16/valid-mask1.
+/// Its entire34word storage must also be live, writable and disjoint.
 #[no_mangle]
 pub unsafe extern "C" fn anisette_headers_profiled(
     body: *const u8,
@@ -529,14 +553,16 @@ mod profiling_tests {
             let p = anisette_headers_profiled(raw.as_ptr(), raw.len(), guard.as_mut_ptr(), 1);
             assert_eq!(guard, [123; profile::COUNT]);
             anisette_free(p);
-            assert!(anisette_session_step_profiled(
-                ptr::null_mut(),
-                raw.as_ptr(),
-                raw.len(),
-                guard.as_mut_ptr(),
-                guard.len()
-            )
-            .is_null());
+            assert!(
+                anisette_session_step_profiled(
+                    ptr::null_mut(),
+                    raw.as_ptr(),
+                    raw.len(),
+                    guard.as_mut_ptr(),
+                    guard.len()
+                )
+                .is_null()
+            );
         }
     }
 }
@@ -566,5 +592,34 @@ mod accounting_abi_tests {
         let sampled = modes.iter().step_by(10).filter(|&&v| v).count();
         assert!((350..650).contains(&all));
         assert!((25..75).contains(&sampled));
+    }
+}
+
+#[cfg(all(test, feature = "stage-host-cpu"))]
+mod host_cpu_abi_tests {
+    use super::*;
+    #[test]
+    fn opt_in34_keeps_protocol_legacy_and_canary_words() {
+        assert_ne!(anisette_profile_capabilities_v2() & 0x400, 0);
+        let raw = b"synthetic-invalid-json";
+        let mut words = [91u64; profile::COUNT * 2 + 4];
+        // SAFETY: input readable; inner34words writable, disjoint; guard words outside.
+        unsafe {
+            let normal = anisette_headers(raw.as_ptr(), raw.len());
+            let traced = anisette_headers_profiled(
+                raw.as_ptr(),
+                raw.len(),
+                words.as_mut_ptr().add(1),
+                profile::COUNT * 2 + 2,
+            );
+            assert_eq!(CStr::from_ptr(normal), CStr::from_ptr(traced));
+            assert_eq!(words[0], 91);
+            assert_eq!(words[profile::COUNT * 2 + 3], 91);
+            assert!(words[1] > 0 && words[profile::COUNT] >= words[1]);
+            assert_eq!(words[profile::COUNT + 1], 0);
+            assert!(words[profile::COUNT * 2 + 2] < (1 << profile::COUNT));
+            anisette_free(normal);
+            anisette_free(traced);
+        }
     }
 }

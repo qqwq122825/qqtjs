@@ -23,4 +23,5 @@ base64.workspace = true
 serde_json.workspace = true
 
 [features]
+stage-host-cpu = []
 packed-block-metadata = ["anisette/packed-block-metadata"]

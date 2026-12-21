@@ -37,14 +37,15 @@ import (
 )
 
 var (
-	adiBinary  = flag.String("adi-binary", envOr("QQTJS_ADI_BINARY", ""), "path to the Apple ADI binary (e.g. CoreADI-26.x86_64)")
-	nativeOnce sync.Once
-	nativeErr  error
+	adiBinary                 = flag.String("adi-binary", envOr("QQTJS_ADI_BINARY", ""), "path to the Apple ADI binary (e.g. CoreADI-26.x86_64)")
+	nativeOnce                sync.Once
+	nativeErr                 error
+	nativeProfileCapabilities = uint32(C.anisette_profile_capabilities_v2())
 )
 
 func engineInit() error {
 	nativeOnce.Do(func() {
-		if uint32(C.anisette_profile_capabilities_v2())&0xff != 2 {
+		if nativeProfileCapabilities&0xff != 2 {
 			nativeErr = errors.New("native profiling ABI mismatch; rebuild matching archive")
 			return
 		}
@@ -157,20 +158,17 @@ func nativeHeadersProfiled(raw []byte) ([]byte, *profiling.Trace, error) {
 	if len(raw) > 0 {
 		ptr = (*C.uchar)(unsafe.Pointer(&raw[0]))
 	}
-	var ns [profiling.Count + 1]C.uint64_t
-	p := C.anisette_headers_profiled(ptr, C.size_t(len(raw)), &ns[0], C.size_t(len(ns)))
+	var ns [profiling.HostCPUWords]C.uint64_t
+	wordCount := nativeProfileWordCount()
+	p := C.anisette_headers_profiled(ptr, C.size_t(len(raw)), &ns[0], C.size_t(wordCount))
 	if p == nil {
 		return nil, nil, errors.New("headers failed")
 	}
 	defer C.anisette_free(p)
-	tr := &profiling.Trace{}
-	for i := 0; i < profiling.Count; i++ {
-		tr.NS[i] = uint64(ns[i])
+	tr, err := decodeNativeTrace(ns[:wordCount])
+	if err != nil {
+		return nil, nil, err
 	}
-	if uint64(ns[profiling.Count]) > 2 {
-		return nil, nil, errors.New("native mode metadata invalid")
-	}
-	tr.Mode = uint8(ns[profiling.Count])
 	return []byte(C.GoString(p)), tr, nil
 }
 func (s *nativeSession) StepProfiled(raw []byte) ([]byte, bool, nativepool.Timing) {
@@ -178,28 +176,40 @@ func (s *nativeSession) StepProfiled(raw []byte) ([]byte, bool, nativepool.Timin
 	if len(raw) > 0 {
 		ptr = (*C.uchar)(unsafe.Pointer(&raw[0]))
 	}
-	var ns [profiling.Count + 1]C.uint64_t
+	var ns [profiling.HostCPUWords]C.uint64_t
+	wordCount := nativeProfileWordCount()
 	var p *C.char
 	var closed bool
 	t := monitor.TimeCompute(func() {
-		p = C.anisette_session_step_profiled(s.h, ptr, C.size_t(len(raw)), &ns[0], C.size_t(len(ns)))
+		p = C.anisette_session_step_profiled(s.h, ptr, C.size_t(len(raw)), &ns[0], C.size_t(wordCount))
 		closed = C.anisette_session_closed(s.h) != 0
 	})
-	tr := &profiling.Trace{}
-	for i := 0; i < profiling.Count; i++ {
-		tr.NS[i] = uint64(ns[i])
-	}
-	if uint64(ns[profiling.Count]) > 2 {
+	tr, err := decodeNativeTrace(ns[:wordCount])
+	if err != nil {
 		if p != nil {
 			C.anisette_free(p)
 		}
 		return nil, true, nativepool.Timing{CPUNS: -1}
 	}
-	tr.Mode = uint8(ns[profiling.Count])
+
 	timing := nativepool.Timing{WallNS: int64(t.Wall), CPUNS: int64(t.CPU), Trace: tr}
 	if p == nil {
 		return nil, true, timing
 	}
 	defer C.anisette_free(p)
 	return []byte(C.GoString(p)), closed, timing
+}
+
+func nativeProfileWordCount() int {
+	if nativeProfileCapabilities&0x400 != 0 {
+		return profiling.HostCPUWords
+	}
+	return profiling.Count + 1
+}
+func decodeNativeTrace(ns []C.uint64_t) (*profiling.Trace, error) {
+	words := make([]uint64, len(ns))
+	for i, n := range ns {
+		words[i] = uint64(n)
+	}
+	return profiling.DecodeWords(words)
 }

@@ -17,5 +17,6 @@ base64 = "0.23.1"
 workspace = true
 
 [features]
+stage-host-cpu = ["adi-macos/stage-host-cpu"]
 packed-block-metadata-ab = ["packed-block-metadata"]
 packed-block-metadata = ["anisette/packed-block-metadata", "adi-macos/packed-block-metadata"]

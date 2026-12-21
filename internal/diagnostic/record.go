@@ -21,6 +21,7 @@ type Row struct {
 	Protocol         string             `json:"protocol,omitempty"`
 	Profiled         bool               `json:"profiled,omitempty"`
 	NativeStages     map[string]float64 `json:"native_stages_ms,omitempty"`
+	NativeStageCPU   map[string]float64 `json:"native_stage_thread_cpu_ms,omitempty"`
 	Write            float64            `json:"write_ms,omitempty"`
 	ChildWall        float64            `json:"child_wall_ms"`
 	Dispatch         float64            `json:"rpc_and_dispatch_ms"`

@@ -65,6 +65,7 @@ func (m *Meter) RecordPost(c ComputeTime, queue, total time.Duration) {
 type PostRow struct {
 	NativeAccounting string             `json:"native_accounting,omitempty"`
 	Stages           map[string]float64 `json:"native_stages_ms,omitempty"`
+	StageCPU         map[string]float64 `json:"native_stage_thread_cpu_ms,omitempty"`
 	ChildWall        float64            `json:"child_wall_ms"`
 	At               int64              `json:"at_ms"`
 	Wall             float64            `json:"compute_ms"`
@@ -113,7 +114,7 @@ func (r *recentPosts) snapshot() *PostTiming {
 	rows := make([]PostRow, min(n, len(newest)))
 	for i := range rows {
 		p := newest[i]
-		rows[i] = PostRow{Stages: p.Trace.Milliseconds(), NativeAccounting: p.Trace.Accounting(), At: p.at, Wall: ms(p.Wall), ChildWall: ms(p.ChildWall), CPU: -1, Queue: ms(p.queue), Total: ms(p.total)}
+		rows[i] = PostRow{Stages: p.Trace.Milliseconds(), StageCPU: p.Trace.CPUMilliseconds(), NativeAccounting: p.Trace.Accounting(), At: p.at, Wall: ms(p.Wall), ChildWall: ms(p.ChildWall), CPU: -1, Queue: ms(p.queue), Total: ms(p.total)}
 		if p.CPU >= 0 {
 			rows[i].CPU = ms(p.CPU)
 		}
