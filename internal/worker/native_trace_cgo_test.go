@@ -4,6 +4,9 @@ package worker
 
 import (
 	"encoding/json"
+	"os"
+	"qqtjs/internal/profiling"
+	"runtime"
 	"testing"
 )
 
@@ -24,4 +27,28 @@ func TestNativeProfiledErrorProtocol(t *testing.T) {
 		t.Fatal("error protocol")
 	}
 	t.Log("real rebuilt C ABI, invalid input only;response unchanged;numeric decode span;no business-success benchmark")
+}
+
+func TestNativeStageCPUCapabilityAndActualBuffer(t *testing.T) {
+	on := nativeProfileCapabilities&0x400 != 0
+	if want := os.Getenv("QQTJS_TEST_HOST_CPU"); want != "" && (want == "1") != on {
+		t.Fatal("wrong archive capability", nativeProfileCapabilities)
+	}
+	_, tr, err := nativeHeadersProfiled([]byte("synthetic-invalid-json"))
+	if err != nil || tr == nil {
+		t.Fatal(err)
+	}
+	if on {
+		if nativeProfileWordCount() != profiling.HostCPUWords || tr.CPU == nil {
+			t.Fatal("CPU buffer missing")
+		}
+		if runtime.GOOS == "linux" {
+			if _, ok := tr.CPUMilliseconds()["json_decode"]; !ok {
+				t.Fatal("Linux threadclock invalid")
+			}
+		}
+	} else if nativeProfileWordCount() != profiling.Count+1 || tr.CPU != nil {
+		t.Fatal("legacy buffer changed")
+	}
+	t.Logf("native capability=%#x words=%d pairedCPU=%v", nativeProfileCapabilities, nativeProfileWordCount(), on)
 }

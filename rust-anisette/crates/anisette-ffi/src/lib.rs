@@ -623,3 +623,24 @@ mod host_cpu_abi_tests {
         }
     }
 }
+
+#[cfg(all(test, not(feature = "stage-host-cpu")))]
+mod host_cpu_feature_off_tests {
+    use super::*;
+    #[test]
+    fn default34_is_unrecognized_and_leaves_buffer_untouched() {
+        assert_eq!(anisette_profile_capabilities_v2() & 0x400, 0);
+        let raw = b"synthetic-invalid-json";
+        let mut words = [71u64; 34];
+        // SAFETY: input and34wordoutput are live anddisjoint;legacycode must not write.
+        unsafe {
+            let normal = anisette_headers(raw.as_ptr(), raw.len());
+            let p =
+                anisette_headers_profiled(raw.as_ptr(), raw.len(), words.as_mut_ptr(), words.len());
+            assert_eq!(CStr::from_ptr(normal), CStr::from_ptr(p));
+            assert_eq!(words, [71; 34]);
+            anisette_free(normal);
+            anisette_free(p);
+        }
+    }
+}
