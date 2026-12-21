@@ -1,0 +1,37 @@
+--- a/qemu/tcg/optimize.c
++++ b/qemu/tcg/optimize.c
+@@ -654,6 +654,19 @@
+             }
+         }
+ 
++        /* qqtjs: moves need no arithmetic simplification passes. */
++        switch (opc) {
++        CASE_OP_32_64_VEC(mov):
++            tcg_opt_gen_mov(s, op, op->args[0], op->args[1]);
++            continue;
++        CASE_OP_32_64(movi):
++        case INDEX_op_dupi_vec:
++            tcg_opt_gen_movi(s, op, op->args[0], op->args[1]);
++            continue;
++        default:
++            break;
++        }
++
+         /* For commutative operations make constant second argument */
+         switch (opc) {
+         CASE_OP_32_64_VEC(add):
+@@ -1105,14 +1118,6 @@
+            folding.  Constants will be substituted to arguments by register
+            allocator where needed and possible.  Also detect copies. */
+         switch (opc) {
+-        CASE_OP_32_64_VEC(mov):
+-            tcg_opt_gen_mov(s, op, op->args[0], op->args[1]);
+-            break;
+-        CASE_OP_32_64(movi):
+-        case INDEX_op_dupi_vec:
+-            tcg_opt_gen_movi(s, op, op->args[0], op->args[1]);
+-            break;
+-
+         case INDEX_op_dup_vec:
+             if (arg_is_const(op->args[1])) {
+                 tmp = arg_info(op->args[1])->val;

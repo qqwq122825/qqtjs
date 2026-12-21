@@ -288,3 +288,7 @@ WORKER_URL=http://127.0.0.1:8082 ./run.sh start
 ## 可选：常驻原生计算进程
 
 在原生 cgo 版本增加 `-engine-processes 8 -engine-go-cpus 40`，由同一个 Go 主服务保留面板和全局容量，并通过私有 Unix socket 调用常驻原生子进程。默认 1 为原进程内路径；这不是跨设备 VM 缓存，也不会自动给每个 worker 分配一整份容量。详见 [常驻引擎说明](RESIDENT-ENGINES.md)。
+
+### 原生优化源码配方
+
+普通 Cargo 构建不自动包含外部 TCG 快路径。需要保留已验证原生优化时，使用[显式原生重建步骤](NATIVE-PROFILE-REPRODUCTION.md)，并在目标主机重新验证；不是自动上线或已证明的新提速。
